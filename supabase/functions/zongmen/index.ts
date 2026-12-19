@@ -61,27 +61,28 @@ function applyIncome(u:any,now:number){
  if(!u.lastIncomeAt)u.lastIncomeAt=now;
  else{
   const elapsed=now-u.lastIncomeAt;
-  if(elapsed>=86400000){u.lingshi+=720;u.lastIncomeAt=now;total+=720;}
-  else if(elapsed>0){const gain=Math.floor(elapsed/3600000*30);
-   u.lingshi+=gain;u.lastIncomeAt+=gain*120000;total+=gain;}
+  if(elapsed>=259200000){u.lingshi+=4320;u.lastIncomeAt=now;total+=4320;}
+  else if(elapsed>0){const gain=Math.floor(elapsed/3600000*60);
+   u.lingshi+=gain;u.lastIncomeAt+=gain*60000;total+=gain;}
  }
  return total+applyPolicyYield(u,now).lingshi;
 }
 // 生效政策持續收益：依頒布時 AI 判定的變化量換算每小時收益（與前端引擎相同）
-// 舊政策（更新前頒布、無收益資料）統一每小時 +12 靈石，從更新後開始算，不追溯
+// 舊政策（更新前頒布、無收益資料）統一每小時 +36 靈石，從更新後開始算，不追溯
 function policyYield(delta:any){
  const d=delta||{},pos=(k:string)=>Math.max(0,d[k]||0);
- return {lingshi:d.lingshi>0?Math.min(40,Math.max(5,Math.round(d.lingshi/10)))
-   :(pos("disciples")+pos("power")+pos("fame")>0?15:0),
+ return {lingshi:d.lingshi>0?Math.min(120,Math.max(15,Math.round(d.lingshi*3/10)))
+   :(pos("disciples")+pos("power")+pos("fame")>0?45:0),
   disciples:pos("disciples")?1:0,power:pos("power")?Math.min(2,Math.max(1,Math.round(d.power/15))):0,
   fame:pos("fame")?1:0};
 }
 function applyPolicyYield(u:any,now:number){
  const total:any={lingshi:0,disciples:0,power:0,fame:0};
  for(const p of u.policies||[]){
-  if(!p.yield){p.yield={lingshi:12,disciples:0,power:0,fame:0};p.lastYieldAt=now;p.yieldAcc={};continue;}
+  if(!p.yield){p.yield={lingshi:36,disciples:0,power:0,fame:0};p.yieldV2=true;p.lastYieldAt=now;p.yieldAcc={};continue;}
   if(!p.lastYieldAt){p.lastYieldAt=now;continue;}
-  const hours=Math.min(24,(now-p.lastYieldAt)/3600000); // 最多累積 24 小時
+  if(p.yield&&p.yield.lingshi===12&&!p.yieldV2){p.yield.lingshi=36;p.yieldV2=true;} // 舊收益自動變3倍
+  const hours=Math.min(72,(now-p.lastYieldAt)/3600000); // 最多累積 72 小時
   if(hours<=0)continue;
   p.yieldAcc=p.yieldAcc||{};
   for(const k of KEYS){

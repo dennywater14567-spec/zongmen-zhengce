@@ -1,12 +1,12 @@
-  disciples:pos("disciples")?1:0,power:pos("power")?Math.min(2,Math.max(1,Math.round(d.power/15))):0,
   fame:pos("fame")?1:0};
 }
 function applyPolicyYield(u:any,now:number){
  const total:any={lingshi:0,disciples:0,power:0,fame:0};
  for(const p of u.policies||[]){
-  if(!p.yield){p.yield={lingshi:12,disciples:0,power:0,fame:0};p.lastYieldAt=now;p.yieldAcc={};continue;}
+  if(!p.yield){p.yield={lingshi:36,disciples:0,power:0,fame:0};p.yieldV2=true;p.lastYieldAt=now;p.yieldAcc={};continue;}
   if(!p.lastYieldAt){p.lastYieldAt=now;continue;}
-  const hours=Math.min(24,(now-p.lastYieldAt)/3600000); // 最多累積 24 小時
+  if(p.yield&&p.yield.lingshi===12&&!p.yieldV2){p.yield.lingshi=36;p.yieldV2=true;} // 舊收益自動變3倍
+  const hours=Math.min(72,(now-p.lastYieldAt)/3600000); // 最多累積 72 小時
   if(hours<=0)continue;
   p.yieldAcc=p.yieldAcc||{};
   for(const k of KEYS){

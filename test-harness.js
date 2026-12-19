@@ -83,31 +83,31 @@ ok(!gate.ok && gate.waitSec === 20, "冷卻中被擋（剩 20 秒）");
 ok(E.policyGate(me, now + 30000).ok, "30 秒冷卻結束可頒布");
 
 console.log("== 被動收入 ==");
-eq(E.passiveGain(now, now + 3600000).gain, 30, "1 小時 +30 靈石");
-eq(E.passiveGain(now, now + 1800000).gain, 15, "30 分鐘 +15 靈石");
-eq(E.passiveGain(now, now + 100 * 3600000).gain, 720, "超過 24 小時封頂 720");
+eq(E.passiveGain(now, now + 3600000).gain, 60, "1 小時 +60 靈石");
+eq(E.passiveGain(now, now + 1800000).gain, 30, "30 分鐘 +30 靈石");
+eq(E.passiveGain(now, now + 100 * 3600000).gain, 4320, "超過 72 小時封頂 4320");
 eq(E.passiveGain(now, now).gain, 0, "無時間流逝無收入");
 const inc = E.applyIncome({ ...E.newSect("甲", "乙宗", "中立", now) }, now + 5 * 3600000);
-ok(inc.gain === 150 && inc.sect.lingshi === 1150, "applyIncome 套用到宗門");
+ok(inc.gain === 300 && inc.sect.lingshi === 1300, "applyIncome 套用到宗門");
 
 console.log("== 政策持續收益 ==");
-eq(E.policyYield({lingshi:300,disciples:0,power:0,fame:0}).lingshi, 30, "賺錢政策 +300 → 每小時 +30 靈石");
+eq(E.policyYield({lingshi:300,disciples:0,power:0,fame:0}).lingshi, 90, "賺錢政策 +300 → 每小時 +90 靈石");
 eq(E.policyYield({lingshi:-200,disciples:10,power:30,fame:20}),
-   {lingshi:15,disciples:1,power:2,fame:1}, "投資型（九天玄爐）先扣錢、之後每小時回收");
+   {lingshi:45,disciples:1,power:2,fame:1}, "投資型（九天玄爐）先扣錢、之後每小時回收");
 eq(E.policyYield({lingshi:-100,disciples:-5,power:-5,fame:-5}).lingshi, 0, "純受挫政策無收益");
-eq(E.policyYield({lingshi:400,disciples:30,power:40,fame:30}).lingshi, 40, "靈石收益封頂 40/小時");
+eq(E.policyYield({lingshi:400,disciples:30,power:40,fame:30}).lingshi, 120, "靈石收益封頂 120/小時");
 let ys = { ...E.newSect("夜袍客", "天工門", "中立", now),
   policies: [{ text: "九天玄爐", at: now, yield: E.policyYield({lingshi:-200,disciples:10,power:30,fame:20}), lastYieldAt: now, yieldAcc: {} }] };
 let yg = E.applyPolicyYield(ys, now + 10 * 3600000);
-eq([yg.lingshi, yg.disciples, yg.power, yg.fame], [150, 10, 20, 10], "10 小時收益結算");
-eq(ys.lingshi, 1150, "收益入帳");
-yg = E.applyPolicyYield(ys, now + 100 * 3600000);
-eq(yg.lingshi, 360, "收益最多累積 24 小時（15x24）");
+eq([yg.lingshi, yg.disciples, yg.power, yg.fame], [450, 10, 20, 10], "10 小時收益結算");
+eq(ys.lingshi, 1450, "收益入帳");
+yg = E.applyPolicyYield(ys, now + 200 * 3600000);
+eq(yg.lingshi, 3240, "收益最多累積 72 小時（45x72）");
 let old = { ...E.newSect("夜袍客", "天工門", "中立", now), policies: [{ text: "舊政策", at: now - 86400000 }] };
 yg = E.applyPolicyYield(old, now);
-eq([yg.lingshi, old.policies[0].yield.lingshi], [0, 12], "舊政策補 +12/小時、不追溯");
+eq([yg.lingshi, old.policies[0].yield.lingshi], [0, 36], "舊政策補 +36/小時、不追溯");
 yg = E.applyPolicyYield(old, now + 3600000);
-eq(yg.lingshi, 12, "舊政策 1 小時後 +12");
+eq(yg.lingshi, 36, "舊政策 1 小時後 +36");
 ok(E.yieldText({lingshi:15,disciples:1,power:2,fame:1}).includes("每小時"), "yieldText 顯示每小時收益");
 
 console.log("== 試玩存檔 round-trip ==");
@@ -139,7 +139,7 @@ console.log("== 後端一致性 / 檔案 ==");
 const ts = fs.readFileSync(path.join(root, "supabase/functions/zongmen/index.ts"), "utf8");
 for (const s of ["lingshi:[-250,400]", "disciples:[-10,30]", "power:[-15,40]", "fame:[-15,30]",
                  "lingshi:[-120,200]", "disciples:[-8,15]", "power:[-12,20]", "fame:[-12,20]",
-                 "u.lingshi+=720", "elapsed/3600000*30",
+                 "u.lingshi+=4320", "elapsed/3600000*60",
                  "MAX_POLICIES=3", "COOLDOWN_MS=30000", "POLICY_MAX=80", "SHIELD_MS=86400000",
                  "lingshi:1000,disciples:50,power:100,fame:0", "zongmen_store"])
   ok(ts.includes(s), "後端含 " + s);

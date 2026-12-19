@@ -70,13 +70,13 @@ function applyToSect(sect,delta,shield){
  }
  return {sect:next,applied};
 }
-// 被動收入：+30 靈石/小時，最多累積 24 小時（720）
+// 被動收入：+60 靈石/小時，最多累積 72 小時（4320）
 function passiveGain(lastAt,now){
  if(!lastAt||now<=lastAt)return {gain:0,nextLastAt:lastAt||now};
  const elapsed=now-lastAt;
- if(elapsed>=86400000)return {gain:720,nextLastAt:now};
- const gain=Math.floor(elapsed/3600000*30);
- return {gain,nextLastAt:lastAt+gain*120000}; // 每 1 靈石 = 2 分鐘，保留餘數
+ if(elapsed>=259200000)return {gain:4320,nextLastAt:now};
+ const gain=Math.floor(elapsed/3600000*60);
+ return {gain,nextLastAt:lastAt+gain*60000}; // 每 1 靈石 = 1 分鐘，保留餘數
 }
 function applyIncome(sect,now){
  const {gain,nextLastAt}=passiveGain(sect.lastIncomeAt,now);
@@ -86,20 +86,21 @@ function applyIncome(sect,now){
  return {sect:next,gain:gain+yg.lingshi,yieldGain:yg};
 }
 // 生效政策持續收益：依頒布時 AI 判定的變化量換算每小時收益（投資型先扣錢、之後回收）
-// 舊政策（更新前頒布、無收益資料）統一每小時 +12 靈石，從更新後開始算，不追溯
+// 舊政策（更新前頒布、無收益資料）統一每小時 +36 靈石，從更新後開始算，不追溯
 function policyYield(delta){
  const d=delta||{},pos=k=>Math.max(0,d[k]||0);
- return {lingshi:d.lingshi>0?Math.min(40,Math.max(5,Math.round(d.lingshi/10)))
-   :(pos("disciples")+pos("power")+pos("fame")>0?15:0),
+ return {lingshi:d.lingshi>0?Math.min(120,Math.max(15,Math.round(d.lingshi*3/10)))
+   :(pos("disciples")+pos("power")+pos("fame")>0?45:0),
   disciples:pos("disciples")?1:0,power:pos("power")?Math.min(2,Math.max(1,Math.round(d.power/15))):0,
   fame:pos("fame")?1:0};
 }
 function applyPolicyYield(sect,now){
  const total={lingshi:0,disciples:0,power:0,fame:0};
  for(const p of sect.policies||[]){
-  if(!p.yield){p.yield={lingshi:12,disciples:0,power:0,fame:0};p.lastYieldAt=now;p.yieldAcc={};continue;}
+  if(!p.yield){p.yield={lingshi:36,disciples:0,power:0,fame:0};p.yieldV2=true;p.lastYieldAt=now;p.yieldAcc={};continue;}
   if(!p.lastYieldAt){p.lastYieldAt=now;continue;}
-  const hours=Math.min(24,(now-p.lastYieldAt)/3600000); // 最多累積 24 小時
+  if(p.yield&&p.yield.lingshi===12&&!p.yieldV2){p.yield.lingshi=36;p.yieldV2=true;} // 舊收益自動變3倍
+  const hours=Math.min(72,(now-p.lastYieldAt)/3600000); // 最多累積 72 小時
   if(hours<=0)continue;
   p.yieldAcc=p.yieldAcc||{};
   for(const k of KEYS){
@@ -302,7 +303,7 @@ function render(){
   <div class="story">${esc(lastResult.story)}</div>
   ${deltaHtml("你的宗門",lastResult.appliedSelf)}
   ${lastResult.targetSect?deltaHtml(lastResult.targetSect,lastResult.appliedTarget):""}
-  ${lastResult.yield&&yieldText(lastResult.yield)?`<div class="mut">⏳ 這條政策生效期間持續收益：${yieldText(lastResult.yield)}（最多累積 24 小時，廢止就停）</div>`:""}
+  ${lastResult.yield&&yieldText(lastResult.yield)?`<div class="mut">⏳ 這條政策生效期間持續收益：${yieldText(lastResult.yield)}（最多累積 72 小時，廢止就停）</div>`:""}
   ${lastResult.reaction?`<div class="mut">💬 ${esc(lastResult.reaction)}</div>`:""}</div>`:""}
  <div class="card"><h2>📋 現行政策（${(m.policies||[]).length}/${MAX_POLICIES}）</h2>
   ${(m.policies||[]).length?m.policies.map((p,i)=>`<div class="sectRow">
