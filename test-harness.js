@@ -78,9 +78,9 @@ ok(rep && rep.removed.text === "二" && rep.me.policies.length === 2, "廢止移
 ok(E.policyGate(rep.me, now).ok, "廢止後空出名額可再頒布");
 ok(E.repealPolicy(me, 9) === null, "廢止不存在的索引回 null");
 me = { ...me, policies: [], lastPolicyAt: now };
-const gate = E.policyGate(me, now + 60000);
-ok(!gate.ok && gate.waitSec === 60, "冷卻中被擋（剩 60 秒）");
-ok(E.policyGate(me, now + 120000).ok, "120 秒冷卻結束可頒布");
+const gate = E.policyGate(me, now + 10000);
+ok(!gate.ok && gate.waitSec === 20, "冷卻中被擋（剩 20 秒）");
+ok(E.policyGate(me, now + 30000).ok, "30 秒冷卻結束可頒布");
 
 console.log("== 被動收入 ==");
 eq(E.passiveGain(now, now + 3600000).gain, 30, "1 小時 +30 靈石");
@@ -120,7 +120,7 @@ const ts = fs.readFileSync(path.join(root, "supabase/functions/zongmen/index.ts"
 for (const s of ["lingshi:[-250,400]", "disciples:[-10,30]", "power:[-15,40]", "fame:[-15,30]",
                  "lingshi:[-120,200]", "disciples:[-8,15]", "power:[-12,20]", "fame:[-12,20]",
                  "u.lingshi+=720", "elapsed/3600000*30",
-                 "MAX_POLICIES=3", "COOLDOWN_MS=120000", "POLICY_MAX=80", "SHIELD_MS=86400000",
+                 "MAX_POLICIES=3", "COOLDOWN_MS=30000", "POLICY_MAX=80", "SHIELD_MS=86400000",
                  "lingshi:1000,disciples:50,power:100,fame:0", "zongmen_store"])
   ok(ts.includes(s), "後端含 " + s);
 for (const ep of ["/api/guest", "/api/register", "/api/login", "/api/claim",

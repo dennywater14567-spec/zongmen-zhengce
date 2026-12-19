@@ -20,7 +20,7 @@ const CAPS:any={self:{lingshi:[-250,400],disciples:[-10,30],power:[-15,40],fame:
  target:{lingshi:[-120,200],disciples:[-8,15],power:[-12,20],fame:[-12,20]}};
 const FLOORS:any={lingshi:0,disciples:5,power:10,fame:-Infinity};
 const KEYS=["lingshi","disciples","power","fame"];
-const MAX_POLICIES=3,COOLDOWN_MS=120000,POLICY_MAX=80,SHIELD_MS=86400000;
+const MAX_POLICIES=3,COOLDOWN_MS=30000,POLICY_MAX=80,SHIELD_MS=86400000;
 /*NPC-SEED-START*/
 // NPC 宗門保留在線上版（沒真人時世界不空）；明確標記 npc，永不冒充真人、不登入、不聊天、不主動出招
 const NPC_SECTS=[
