@@ -57,22 +57,23 @@ function applyDelta(u:any,delta:any,shield:boolean){
  return applied;
 }
 function applyIncome(u:any,now:number){
- let total=0;
+ let total=0;const rate=60+buildingEffects(u).passiveBonus;
  if(!u.lastIncomeAt)u.lastIncomeAt=now;
  else{
   const elapsed=now-u.lastIncomeAt;
-  if(elapsed>=259200000){u.lingshi+=4320;u.lastIncomeAt=now;total+=4320;}
-  else if(elapsed>0){const gain=Math.floor(elapsed/3600000*60);
-   u.lingshi+=gain;u.lastIncomeAt+=gain*60000;total+=gain;}
+  if(elapsed>=259200000){u.lingshi+=rate*72;u.lastIncomeAt=now;total+=rate*72;}
+  else if(elapsed>0){const gain=Math.floor(elapsed/3600000*rate);
+   u.lingshi+=gain;u.lastIncomeAt+=gain*3600000/rate;total+=gain;}
  }
- return total+applyPolicyYield(u,now).lingshi;
+ return total+applyPolicyYield(u,now).lingshi+applyBuildingYield(u,now).lingshi;
 }
 // 生效政策持續收益：依頒布時 AI 判定的變化量換算每小時收益（與前端引擎相同）
 // 舊政策（更新前頒布、無收益資料）統一每小時 +36 靈石，從更新後開始算，不追溯
-function policyYield(delta:any){
+function policyYield(delta:any,policyYieldPct?:number){
  const d=delta||{},pos=(k:string)=>Math.max(0,d[k]||0);
- return {lingshi:d.lingshi>0?Math.min(120,Math.max(15,Math.round(d.lingshi*3/10)))
-   :(pos("disciples")+pos("power")+pos("fame")>0?45:0),
+ const base=d.lingshi>0?Math.min(120,Math.max(15,Math.round(d.lingshi*3/10)))
+   :(pos("disciples")+pos("power")+pos("fame")>0?45:0);
+ return {lingshi:Math.round(base*(1+(policyYieldPct||0)/100)),
   disciples:pos("disciples")?1:0,power:pos("power")?Math.min(2,Math.max(1,Math.round(d.power/15))):0,
   fame:pos("fame")?1:0};
 }
@@ -94,12 +95,77 @@ function applyPolicyYield(u:any,now:number){
  }
  return total;
 }
+
+// ===== 宗門建設（建築 AI 生成，功能種類/數值後端權威夾限）=====
+const BUILDING_KINDS:any={
+ lingshiYield:{min:10,max:60},passiveBonus:{min:10,max:50},
+ disciplesYield:{min:1,max:3},powerYield:{min:1,max:4},fameYield:{min:1,max:3},
+ policyYieldPct:{min:5,max:25},cooldownCut:{min:2,max:6}};
+const BUILDING_MAX_LEVEL=5,BUILDING_REGEN_COST=500;
+function clampBuilding(b:any){
+ if(!b||!BUILDING_KINDS[b.kind])return null;
+ const k=BUILDING_KINDS[b.kind];
+ const name=String(b.name||"").trim().slice(0,12),desc=String(b.desc||"").trim().slice(0,60);
+ if(name.length<2||!desc||/[A-Za-z]{3,}/.test(name+desc))return null;
+ return {name,desc,kind:b.kind,
+  value:Math.max(k.min,Math.min(k.max,Math.round(+b.value||k.min))),
+  cost:Math.max(300,Math.min(2000,Math.round(+b.cost||800))),
+  level:0,lastYieldAt:0,yieldAcc:{}};
+}
+function validateBuildings(list:any){
+ if(!Array.isArray(list)||list.length!==10)return null;
+ const out:any[]=[],kindCount:any={};
+ for(const b of list){
+  const c=clampBuilding(b);if(!c)return null;
+  kindCount[c.kind]=(kindCount[c.kind]||0)+1;
+  if(kindCount[c.kind]>2)return null;
+  out.push(c);
+ }
+ return out;
+}
+function buildingEffects(u:any){
+ const e:any={lingshiYield:0,passiveBonus:0,disciplesYield:0,powerYield:0,fameYield:0,policyYieldPct:0,cooldownCut:0};
+ for(const b of u.buildings||[])if(b.level>0&&e[b.kind]!==undefined)e[b.kind]+=b.value*b.level;
+ return e;
+}
+function effectiveCooldownMs(u:any){
+ return Math.max(10000,COOLDOWN_MS-buildingEffects(u).cooldownCut*1000);
+}
+function buildCost(b:any){
+ return b.level>=BUILDING_MAX_LEVEL?null:Math.round(b.cost*Math.pow(1.8,b.level));
+}
+function applyBuildingYield(u:any,now:number){
+ const total:any={lingshi:0,disciples:0,power:0,fame:0};
+ const statOf:any={lingshiYield:"lingshi",disciplesYield:"disciples",powerYield:"power",fameYield:"fame"};
+ for(const b of u.buildings||[]){
+  const stat=statOf[b.kind];
+  if(!stat||!(b.level>0))continue;
+  if(!b.lastYieldAt){b.lastYieldAt=now;continue;}
+  const hours=Math.min(72,(now-b.lastYieldAt)/3600000);
+  if(hours<=0)continue;
+  b.yieldAcc=b.yieldAcc||{};
+  b.yieldAcc[stat]=(b.yieldAcc[stat]||0)+hours*b.value*b.level;
+  const g=Math.floor(b.yieldAcc[stat]);b.yieldAcc[stat]-=g;
+  u[stat]=(u[stat]||0)+g;total[stat]+=g;
+  b.lastYieldAt=now;
+ }
+ return total;
+}
+// ===== 秘境探險 =====
+const EXPLORE_COOLDOWN_MS=3600000;
+const EXPLORE_CAPS:any={lingshi:[-100,300],disciples:[-5,15],power:[-10,30],fame:[-10,20]};
+function clampExplore(d:any){
+ const out:any={};
+ for(const k of KEYS){const v=Math.round(+(d&&d[k])||0);
+  out[k]=Math.max(EXPLORE_CAPS[k][0],Math.min(EXPLORE_CAPS[k][1],v));}
+ return out;
+}
 function pub(u:any){
  return {id:u.username,leader:u.leader,sect:u.sect,faction:u.faction,guest:!!u.guest,npc:!!u.npc,
   lingshi:u.lingshi,disciples:u.disciples,power:u.power,fame:u.fame,
   policies:u.policies,createdAt:u.createdAt,shield:!u.npc&&Date.now()-u.createdAt<SHIELD_MS};
 }
-function pubMe(u:any){return {...pub(u),pending:u.pending,lastPolicyAt:u.lastPolicyAt};}
+function pubMe(u:any){return {...pub(u),pending:u.pending,lastPolicyAt:u.lastPolicyAt,buildings:u.buildings||[],lastExploreAt:u.lastExploreAt||0};}
 function send(code:number,obj:any){return new Response(JSON.stringify(obj),{status:code,headers:{...CORS,"Content-Type":"application/json"}})}
 Deno.serve(async(req)=>{
  if(req.method==="OPTIONS")return new Response(null,{headers:CORS});
@@ -114,7 +180,7 @@ Deno.serve(async(req)=>{
   const u:any={username,leader:String(leader).slice(0,12),sect:String(sect).slice(0,12),
    faction:["正道","魔道","中立"].includes(faction)?faction:"中立",guest:!!guest,npc:false,
    lingshi:1000,disciples:50,power:100,fame:0,policies:[],pending:[],
-   createdAt:now,lastPolicyAt:0,lastIncomeAt:now};
+   buildings:[],createdAt:now,lastPolicyAt:0,lastIncomeAt:now,lastExploreAt:0};
   db.users[username]=u;
   db.feed.unshift({headline:`🌟 ${u.sect} 創立，掌門 ${u.leader}（${u.faction}）踏入修仙界！`,
    sect:u.sect,policy:"創立宗門",at:now});
@@ -135,7 +201,7 @@ Deno.serve(async(req)=>{
  try{
   if(path==="/api/state"){
    const gained=me&&!me.npc?applyIncome(me,Date.now()):0;
-   if(seeded||gained>0||(me&&!me.npc&&(me.policies||[]).length))await saveDb(db);
+   if(seeded||gained>0||(me&&!me.npc&&((me.policies||[]).length||(me.buildings||[]).length)))await saveDb(db);
    const all=Object.values(db.users);
    return send(200,{me:me&&!me.npc?pubMe(me):null,
     sects:all.map((u:any)=>pub(u)),
@@ -178,7 +244,7 @@ Deno.serve(async(req)=>{
    if(!policy||policy.length>POLICY_MAX)return send(400,{error:"政策要 1–"+POLICY_MAX+" 字"});
    if(me.policies.length>=MAX_POLICIES)
     return send(400,{error:"同時最多生效 "+MAX_POLICIES+" 條政策，先廢止一條"});
-   const wait=COOLDOWN_MS-(now-(me.lastPolicyAt||0));
+   const wait=effectiveCooldownMs(me)-(now-(me.lastPolicyAt||0));
    if(wait>0)return send(400,{error:"政策冷卻中，還剩 "+Math.ceil(wait/1000)+" 秒"});
    let target=null;
    if(body.targetId){
@@ -198,7 +264,7 @@ Deno.serve(async(req)=>{
      target.pending=target.pending.slice(-20);
     }
    }
-   const yld=policyYield(appliedSelf);
+   const yld=policyYield(appliedSelf,buildingEffects(me).policyYieldPct);
    me.policies.push({text:policy,at:now,yield:yld,lastYieldAt:now,yieldAcc:{}});me.lastPolicyAt=now;
    const headline=String(body.headline||policy).slice(0,80);
    db.feed.unshift({headline,sect:me.sect,policy,at:now});
@@ -206,6 +272,46 @@ Deno.serve(async(req)=>{
    await saveDb(db);
    return send(200,{me:pubMe(me),appliedSelf,appliedTarget,yield:yld,
     targetSect:target?target.sect:null});
+  }
+
+  if(path==="/api/buildings"){
+   const list=validateBuildings(body.buildings);
+   if(!list)return send(400,{error:"建築圖紙不合規格（要恰好10樣、功能不重複太多），請重新生成"});
+   const now=Date.now();applyIncome(me,now);
+   if(body.regen){
+    if(!(me.buildings||[]).length)return send(400,{error:"還沒有建築圖紙，先免費生成一次"});
+    if(me.lingshi<BUILDING_REGEN_COST)
+     return send(400,{error:"靈石不足：重新生成需要 "+BUILDING_REGEN_COST+"，你只有 "+me.lingshi});
+    me.lingshi-=BUILDING_REGEN_COST;
+    me.buildings=[...(me.buildings||[]).filter((b:any)=>b.level>0),...list];
+   }else{
+    if((me.buildings||[]).length)return send(400,{error:"建築圖紙已生成，要換一批請用重新生成"});
+    me.buildings=list;
+   }
+   await saveDb(db);return send(200,{me:pubMe(me)});
+  }
+  if(path==="/api/build"){
+   const now=Date.now();applyIncome(me,now); // 先結算再扣錢，加成不追溯
+   const b=(me.buildings||[])[+body.index];
+   if(!b)return send(400,{error:"找不到這棟建築"});
+   if(b.level>=BUILDING_MAX_LEVEL)return send(400,{error:"「"+b.name+"」已滿級"});
+   const cost=buildCost(b);
+   if(me.lingshi<cost)return send(400,{error:"靈石不足：需要 "+cost+"，你只有 "+me.lingshi});
+   me.lingshi-=cost;b.level+=1;b.lastYieldAt=now;
+   await saveDb(db);return send(200,{me:pubMe(me),building:b,cost});
+  }
+  if(path==="/api/explore"){
+   const now=Date.now();
+   const wait=EXPLORE_COOLDOWN_MS-(now-(me.lastExploreAt||0));
+   if(me.lastExploreAt&&wait>0)
+    return send(400,{error:"秘境冷卻中，還剩 "+Math.ceil(wait/60000)+" 分鐘"});
+   applyIncome(me,now);
+   const applied=applyDelta(me,clampExplore(body.self),false);
+   me.lastExploreAt=now;
+   const headline=String(body.headline||"秘境探險").slice(0,80);
+   db.feed.unshift({headline,sect:me.sect,policy:"秘境探險",at:now});
+   db.feed=db.feed.slice(0,100);
+   await saveDb(db);return send(200,{me:pubMe(me),applied});
   }
   if(path==="/api/repeal"){
    const i=+body.index;

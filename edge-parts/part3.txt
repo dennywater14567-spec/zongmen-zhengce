@@ -1,8 +1,3 @@
-  if(path==="/api/register"){
-   if(!body.leader||!body.sect)return send(400,{error:"先填掌門名和宗門名"});
-   const nameErr=checkSectName();if(nameErr)return send(400,{error:nameErr});
-   const c:any=checkAccount();if(c.error)return send(400,{error:c.error});
-   const u=makeUser(c.un,body.leader,body.sect,body.faction,false);
    u.salt=rand(8);u.pass=await sha256(u.salt+body.password);
    const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
   }
@@ -27,7 +22,7 @@
    if(!policy||policy.length>POLICY_MAX)return send(400,{error:"政策要 1–"+POLICY_MAX+" 字"});
    if(me.policies.length>=MAX_POLICIES)
     return send(400,{error:"同時最多生效 "+MAX_POLICIES+" 條政策，先廢止一條"});
-   const wait=COOLDOWN_MS-(now-(me.lastPolicyAt||0));
+   const wait=effectiveCooldownMs(me)-(now-(me.lastPolicyAt||0));
    if(wait>0)return send(400,{error:"政策冷卻中，還剩 "+Math.ceil(wait/1000)+" 秒"});
    let target=null;
    if(body.targetId){
@@ -47,7 +42,7 @@
      target.pending=target.pending.slice(-20);
     }
    }
-   const yld=policyYield(appliedSelf);
+   const yld=policyYield(appliedSelf,buildingEffects(me).policyYieldPct);
    me.policies.push({text:policy,at:now,yield:yld,lastYieldAt:now,yieldAcc:{}});me.lastPolicyAt=now;
    const headline=String(body.headline||policy).slice(0,80);
    db.feed.unshift({headline,sect:me.sect,policy,at:now});
@@ -55,6 +50,46 @@
    await saveDb(db);
    return send(200,{me:pubMe(me),appliedSelf,appliedTarget,yield:yld,
     targetSect:target?target.sect:null});
+  }
+
+  if(path==="/api/buildings"){
+   const list=validateBuildings(body.buildings);
+   if(!list)return send(400,{error:"建築圖紙不合規格（要恰好10樣、功能不重複太多），請重新生成"});
+   const now=Date.now();applyIncome(me,now);
+   if(body.regen){
+    if(!(me.buildings||[]).length)return send(400,{error:"還沒有建築圖紙，先免費生成一次"});
+    if(me.lingshi<BUILDING_REGEN_COST)
+     return send(400,{error:"靈石不足：重新生成需要 "+BUILDING_REGEN_COST+"，你只有 "+me.lingshi});
+    me.lingshi-=BUILDING_REGEN_COST;
+    me.buildings=[...(me.buildings||[]).filter((b:any)=>b.level>0),...list];
+   }else{
+    if((me.buildings||[]).length)return send(400,{error:"建築圖紙已生成，要換一批請用重新生成"});
+    me.buildings=list;
+   }
+   await saveDb(db);return send(200,{me:pubMe(me)});
+  }
+  if(path==="/api/build"){
+   const now=Date.now();applyIncome(me,now); // 先結算再扣錢，加成不追溯
+   const b=(me.buildings||[])[+body.index];
+   if(!b)return send(400,{error:"找不到這棟建築"});
+   if(b.level>=BUILDING_MAX_LEVEL)return send(400,{error:"「"+b.name+"」已滿級"});
+   const cost=buildCost(b);
+   if(me.lingshi<cost)return send(400,{error:"靈石不足：需要 "+cost+"，你只有 "+me.lingshi});
+   me.lingshi-=cost;b.level+=1;b.lastYieldAt=now;
+   await saveDb(db);return send(200,{me:pubMe(me),building:b,cost});
+  }
+  if(path==="/api/explore"){
+   const now=Date.now();
+   const wait=EXPLORE_COOLDOWN_MS-(now-(me.lastExploreAt||0));
+   if(me.lastExploreAt&&wait>0)
+    return send(400,{error:"秘境冷卻中，還剩 "+Math.ceil(wait/60000)+" 分鐘"});
+   applyIncome(me,now);
+   const applied=applyDelta(me,clampExplore(body.self),false);
+   me.lastExploreAt=now;
+   const headline=String(body.headline||"秘境探險").slice(0,80);
+   db.feed.unshift({headline,sect:me.sect,policy:"秘境探險",at:now});
+   db.feed=db.feed.slice(0,100);
+   await saveDb(db);return send(200,{me:pubMe(me),applied});
   }
   if(path==="/api/repeal"){
    const i=+body.index;

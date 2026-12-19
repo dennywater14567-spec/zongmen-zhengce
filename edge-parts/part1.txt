@@ -57,20 +57,55 @@ function applyDelta(u:any,delta:any,shield:boolean){
  return applied;
 }
 function applyIncome(u:any,now:number){
- let total=0;
+ let total=0;const rate=60+buildingEffects(u).passiveBonus;
  if(!u.lastIncomeAt)u.lastIncomeAt=now;
  else{
   const elapsed=now-u.lastIncomeAt;
-  if(elapsed>=259200000){u.lingshi+=4320;u.lastIncomeAt=now;total+=4320;}
-  else if(elapsed>0){const gain=Math.floor(elapsed/3600000*60);
-   u.lingshi+=gain;u.lastIncomeAt+=gain*60000;total+=gain;}
+  if(elapsed>=259200000){u.lingshi+=rate*72;u.lastIncomeAt=now;total+=rate*72;}
+  else if(elapsed>0){const gain=Math.floor(elapsed/3600000*rate);
+   u.lingshi+=gain;u.lastIncomeAt+=gain*3600000/rate;total+=gain;}
  }
- return total+applyPolicyYield(u,now).lingshi;
+ return total+applyPolicyYield(u,now).lingshi+applyBuildingYield(u,now).lingshi;
 }
 // 生效政策持續收益：依頒布時 AI 判定的變化量換算每小時收益（與前端引擎相同）
 // 舊政策（更新前頒布、無收益資料）統一每小時 +36 靈石，從更新後開始算，不追溯
-function policyYield(delta:any){
+function policyYield(delta:any,policyYieldPct?:number){
  const d=delta||{},pos=(k:string)=>Math.max(0,d[k]||0);
- return {lingshi:d.lingshi>0?Math.min(120,Math.max(15,Math.round(d.lingshi*3/10)))
-   :(pos("disciples")+pos("power")+pos("fame")>0?45:0),
+ const base=d.lingshi>0?Math.min(120,Math.max(15,Math.round(d.lingshi*3/10)))
+   :(pos("disciples")+pos("power")+pos("fame")>0?45:0);
+ return {lingshi:Math.round(base*(1+(policyYieldPct||0)/100)),
   disciples:pos("disciples")?1:0,power:pos("power")?Math.min(2,Math.max(1,Math.round(d.power/15))):0,
+  fame:pos("fame")?1:0};
+}
+function applyPolicyYield(u:any,now:number){
+ const total:any={lingshi:0,disciples:0,power:0,fame:0};
+ for(const p of u.policies||[]){
+  if(!p.yield){p.yield={lingshi:36,disciples:0,power:0,fame:0};p.yieldV2=true;p.lastYieldAt=now;p.yieldAcc={};continue;}
+  if(!p.lastYieldAt){p.lastYieldAt=now;continue;}
+  if(p.yield&&p.yield.lingshi===12&&!p.yieldV2){p.yield.lingshi=36;p.yieldV2=true;} // 舊收益自動變3倍
+  const hours=Math.min(72,(now-p.lastYieldAt)/3600000); // 最多累積 72 小時
+  if(hours<=0)continue;
+  p.yieldAcc=p.yieldAcc||{};
+  for(const k of KEYS){
+   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0);
+   const g=Math.floor(p.yieldAcc[k]);p.yieldAcc[k]-=g;
+   u[k]=(u[k]||0)+g;total[k]+=g;
+  }
+  p.lastYieldAt=now;
+ }
+ return total;
+}
+
+// ===== 宗門建設（建築 AI 生成，功能種類/數值後端權威夾限）=====
+const BUILDING_KINDS:any={
+ lingshiYield:{min:10,max:60},passiveBonus:{min:10,max:50},
+ disciplesYield:{min:1,max:3},powerYield:{min:1,max:4},fameYield:{min:1,max:3},
+ policyYieldPct:{min:5,max:25},cooldownCut:{min:2,max:6}};
+const BUILDING_MAX_LEVEL=5,BUILDING_REGEN_COST=500;
+function clampBuilding(b:any){
+ if(!b||!BUILDING_KINDS[b.kind])return null;
+ const k=BUILDING_KINDS[b.kind];
+ const name=String(b.name||"").trim().slice(0,12),desc=String(b.desc||"").trim().slice(0,60);
+ if(name.length<2||!desc||/[A-Za-z]{3,}/.test(name+desc))return null;
+ return {name,desc,kind:b.kind,
+  value:Math.max(k.min,Math.min(k.max,Math.round(+b.value||k.min))),

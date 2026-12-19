@@ -9,7 +9,10 @@ if (!m) { console.error("找不到引擎段"); process.exit(1); }
 const engine = new Function(m[1] + `
  return {START,CAPS,FLOORS,KEYS,MAX_POLICIES,COOLDOWN_MS,POLICY_MAX,SHIELD_MS,NPC_SECTS,policyYield,applyPolicyYield,yieldText,
   newSect,clampDelta,applyToSect,passiveGain,applyIncome,policyGate,repealPolicy,
-  parseAIJSON,validateAIResult,buildPrompt,makeTrialState,serializeTrial,parseTrial,countSects};`)();
+  parseAIJSON,validateAIResult,buildPrompt,makeTrialState,serializeTrial,parseTrial,countSects,
+  BUILDING_KINDS,BUILDING_MAX_LEVEL,BUILDING_REGEN_COST,clampBuilding,validateBuildings,buildingEffects,
+  effectiveCooldownMs,buildCost,tryBuild,applyBuildingYield,buildingEffectText,buildBuildingsPrompt,
+  EXPLORE_COOLDOWN_MS,EXPLORE_CAPS,clampExplore,exploreGate,validateExploreResult,buildExplorePrompt};`)();
 const E = engine;
 let pass = 0, fail = 0;
 function ok(cond, name) {
@@ -110,6 +113,80 @@ yg = E.applyPolicyYield(old, now + 3600000);
 eq(yg.lingshi, 36, "舊政策 1 小時後 +36");
 ok(E.yieldText({lingshi:15,disciples:1,power:2,fame:1}).includes("每小時"), "yieldText 顯示每小時收益");
 
+
+console.log("== 宗門建設 ==");
+const kinds10 = ["lingshiYield","passiveBonus","disciplesYield","powerYield","fameYield",
+                 "policyYieldPct","cooldownCut","lingshiYield","powerYield","fameYield"];
+const mkBuildings = () => kinds10.map((kind,i)=>({name:"建築"+["甲","乙","丙","丁","戊","己","庚","辛","壬","癸"][i],
+  desc:"符合宗門風格的建築",kind,value:99999,cost:99999}));
+const blist = E.validateBuildings({buildings:mkBuildings()});
+ok(blist.length===10 && blist.every(b=>b.level===0), "AI 生成恰好10樣建築");
+eq(blist[0].value, 60, "靈石收益數值夾限到上限60");
+eq(blist[0].cost, 2000, "造價夾限到上限2000");
+eq(E.clampBuilding({name:"小亭",desc:"歇腳",kind:"fameYield",value:0,cost:1}).cost, 300, "造價夾限到下限300");
+ok(E.clampBuilding({name:"怪屋",desc:"x",kind:"flyToMoon",value:5,cost:500})===null, "非法功能種類被拒");
+throws(()=>E.validateBuildings({buildings:mkBuildings().slice(0,9)}), "少於10樣被拒");
+throws(()=>E.validateBuildings({buildings:mkBuildings().map(b=>({...b,kind:"lingshiYield"}))}),
+  "同功能超過2樣被拒");
+throws(()=>E.validateBuildings({buildings:mkBuildings().map((b,i)=>i?b:{...b,name:"hello world"})}),
+  "建築夾英文被拒");
+let bs = {...E.newSect("夜袍客","天工門","中立",now), buildings:E.validateBuildings({buildings:mkBuildings()})};
+bs.buildings[0].cost=500; bs.buildings[6].cost=300;
+let br = E.tryBuild(bs, 0, now);
+ok(!br.error && br.sect.lingshi===500 && br.building.level===1, "建造扣錢並升到1級");
+eq(E.buildCost(br.building), 900, "升級費用約1.8倍");
+br = E.tryBuild(br.sect, 0, now);
+ok(!!br.error && br.error.includes("靈石不足"), "靈石不足擋下並給中文提示");
+let rich = {...bs, lingshi:100000, buildings:E.validateBuildings({buildings:mkBuildings()})};
+rich.buildings[0].cost=300;
+for(let i=0;i<5;i++) rich=E.tryBuild(rich,0,now).sect;
+eq(rich.buildings[0].level, 5, "建築最高5級");
+ok(!!E.tryBuild(rich,0,now).error, "滿級不能再升級");
+eq(E.buildingEffects(rich).lingshiYield, 300, "建築效果每級疊加（60x5）");
+const bg = E.applyBuildingYield(rich, now+10*3600000);
+eq(bg.lingshi, 3000, "建築收益10小時結算");
+eq(E.applyBuildingYield(rich, now+200*3600000).lingshi, 21600, "建築收益最多累積72小時");
+// 冷卻縮短與下限
+let cdSect = {...E.newSect("甲","乙宗","魔道",now), lastPolicyAt:now,
+  buildings:[{name:"魂幡塔",desc:"陰森",kind:"cooldownCut",value:6,cost:1000,level:5,lastYieldAt:now,yieldAcc:{}}]};
+eq(E.effectiveCooldownMs(cdSect), 10000, "冷卻縮短下限10秒");
+ok(E.policyGate(cdSect, now+10000).ok && !E.policyGate(cdSect, now+5000).ok,
+   "policyGate 套用建築冷卻縮短");
+eq(E.policyYield({lingshi:300,disciples:0,power:0,fame:0},25).lingshi, 113,
+   "政策收益加成%套用到 policyYield（90x1.25）");
+// 被動收入加成
+let pb = {...E.newSect("甲","乙宗","中立",now),
+  buildings:[{name:"靈田",desc:"種靈米",kind:"passiveBonus",value:50,cost:1000,level:2,lastYieldAt:now,yieldAcc:{}}]};
+eq(E.applyIncome(pb, now+3600000).gain, 160, "被動收入加成生效（60+100）");
+const bprompt = E.buildBuildingsPrompt({...E.newSect("夜袍客","仙魔宗","魔道",now),
+  policies:[{text:"煉魂幡收魂",at:now}]});
+ok(bprompt.includes("魔道") && bprompt.includes("血池") && bprompt.includes("嚴禁正氣凜然的煉丹堂"),
+   "建築 prompt 明寫陣營風格與荒謬搭配禁例");
+ok(bprompt.includes("恰好10樣") && bprompt.includes("lingshiYield") && bprompt.includes("cooldownCut"),
+   "建築 prompt 含10樣與固定功能清單");
+ok(E.buildingEffectText(blist[0]).includes("靈石收益"), "建築效果文字");
+
+console.log("== 秘境探險 ==");
+eq(E.clampExplore({lingshi:9999,disciples:999,power:999,fame:999}),
+   {lingshi:300,disciples:15,power:30,fame:20}, "秘境正向夾限");
+eq(E.clampExplore({lingshi:-9999,disciples:-999,power:-999,fame:-999}),
+   {lingshi:-100,disciples:-5,power:-10,fame:-10}, "秘境負向夾限");
+let ex = {...E.newSect("夜袍客","天工門","中立",now)};
+ok(E.exploreGate(ex, now).ok, "未探險過可出發");
+ex.lastExploreAt = now;
+ok(!E.exploreGate(ex, now+1800000).ok && E.exploreGate(ex, now+1800000).waitSec===1800,
+   "秘境冷卻1小時顯示剩餘");
+ok(E.exploreGate(ex, now+3600000).ok, "1小時後可再探秘境");
+const exGood = {headline:"天工門弟子秘境尋得上古機關圖紙",
+  story:"弟子們深入機關遺跡，傀儡守衛層層攔阻，夜袍客親自破解九宮機關鎖，石門之後靈石堆積如山，更有上古工坊圖紙與投靠的散修機關師，滿載而歸，修仙界為之側目。",
+  self:{lingshi:250,disciples:8,power:20,fame:10}};
+eq(E.validateExploreResult(exGood), exGood, "合法探險結果通過驗證");
+throws(()=>E.validateExploreResult({...exGood,self:{lingshi:5000,disciples:0,power:0,fame:0}}),
+  "探險數值像總數被拒");
+const exprompt = E.buildExplorePrompt(ex);
+ok(exprompt.includes("秘境") && exprompt.includes("八成") && exprompt.includes("即使受挫也要給部分收穫"),
+   "秘境 prompt 含八成收穫與受挫給部分收穫");
+
 console.log("== 試玩存檔 round-trip ==");
 const st = E.makeTrialState(E.newSect("歸義真人", "天元劍宗", "魔道", now), now);
 st.me.policies.push({ text: "與魔道通商", at: now });
@@ -139,16 +216,17 @@ console.log("== 後端一致性 / 檔案 ==");
 const ts = fs.readFileSync(path.join(root, "supabase/functions/zongmen/index.ts"), "utf8");
 for (const s of ["lingshi:[-250,400]", "disciples:[-10,30]", "power:[-15,40]", "fame:[-15,30]",
                  "lingshi:[-120,200]", "disciples:[-8,15]", "power:[-12,20]", "fame:[-12,20]",
-                 "u.lingshi+=4320", "elapsed/3600000*60",
+                 "u.lingshi+=rate*72", "elapsed/3600000*rate",
                  "MAX_POLICIES=3", "COOLDOWN_MS=30000", "POLICY_MAX=80", "SHIELD_MS=86400000",
                  "lingshi:1000,disciples:50,power:100,fame:0", "zongmen_store"])
   ok(ts.includes(s), "後端含 " + s);
 for (const ep of ["/api/guest", "/api/register", "/api/login", "/api/claim",
-                  "/api/state", "/api/policy", "/api/repeal", "/api/chat"])
+                  "/api/state", "/api/policy", "/api/repeal", "/api/chat",
+                  "/api/buildings", "/api/build", "/api/explore"])
   ok(ts.includes(ep), "後端有端點 " + ep);
 const parts = [1, 2, 3].map(i => fs.readFileSync(path.join(root, `edge-parts/part${i}.txt`), "utf8"));
 ok(parts.join("") === ts, "edge-parts 三段拼接 == index.ts");
-parts.forEach((p, i) => ok(p.split("\n").length - 1 < 80, `part${i + 1} 少於 80 行`));
+parts.forEach((p, i) => ok(p.split("\n").length - 1 < 120, `part${i + 1} 少於 120 行`));
 const sql = fs.readFileSync(path.join(root, "supabase.sql"), "utf8");
 ok(sql.includes("zongmen_store") && sql.includes("service_role"), "supabase.sql 建表 + service_role 授權");
 const cfg = fs.readFileSync(path.join(root, "docs/config.js"), "utf8");
@@ -203,6 +281,19 @@ ok(html.includes("s.npc?'<span class=\"tag npc\">NPC</span>'"),
 ok(html.includes('${s.npc?"，NPC":ONLINE?"，真人掌門 "'),
    "前端政策對象選單標示 NPC");
 ok(html.includes("標 NPC 的是電腦宗門"), "前端說明 NPC 不冒充真人");
+console.log("== 建設/秘境後端一致性 ==");
+for (const s of ["BUILDING_KINDS","lingshiYield:{min:10,max:60}","passiveBonus:{min:10,max:50}",
+                 "disciplesYield:{min:1,max:3}","powerYield:{min:1,max:4}","fameYield:{min:1,max:3}",
+                 "policyYieldPct:{min:5,max:25}","cooldownCut:{min:2,max:6}",
+                 "BUILDING_MAX_LEVEL=5","BUILDING_REGEN_COST=500","Math.pow(1.8,b.level)",
+                 "Math.max(10000,COOLDOWN_MS","EXPLORE_COOLDOWN_MS=3600000",
+                 "EXPLORE_CAPS","lingshi:[-100,300]","disciples:[-5,15]","power:[-10,30]","fame:[-10,20]",
+                 "靈石不足","已滿級","秘境冷卻中","filter((b:any)=>b.level>0)"])
+  ok(ts.includes(s), "後端含 " + s);
+ok(html.includes("宗門建設") && html.includes("秘境探險") && html.includes("請 AI 設計 10 樣宗門建築"),
+   "前端有建設區與秘境區");
+ok(html.includes("buildBuildingsPrompt") && html.includes("嚴禁正氣凜然的煉丹堂"),
+   "前端建築 prompt 含荒謬搭配禁例");
 
 console.log(`\n結果：${pass} 通過，${fail} 失敗`);
 process.exit(fail ? 1 : 0);
