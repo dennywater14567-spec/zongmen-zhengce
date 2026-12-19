@@ -269,7 +269,7 @@ function render(){
   <div class="mut">掌門 ${esc(m.leader)}${ONLINE&&m.guest?"（免註冊，建議綁定帳號）":""}</div>
   <div class="stats"><span>💎 靈石 ${m.lingshi}</span><span>👥 弟子 ${m.disciples}</span>
    <span>⚔️ 戰力 ${m.power}</span><span>🏆 聲望 ${m.fame}</span></div>
-  <div class="mut">宗門產業每小時 +30 靈石（最多累積 24 小時）</div>
+  <div class="mut">宗門產業每小時 +${60+(m.policies||[]).reduce((a,p)=>a+((p.yield&&p.yield.lingshi)||36),0)} 靈石（被動 +60＋政策收益，最多累積 72 小時）</div>
   ${ONLINE?`<div class="mut">真人玩家 ${countSects(allSects()).real} 家 · NPC 宗門 ${countSects(allSects()).npc} 家（沒人時陪你玩，真人來了照樣互相影響）</div>`:""}
   ${m.pending?.length?`<div style="color:var(--acc);margin-top:8px">📩 ${m.pending.map(esc).join("<br>")}
    ${ONLINE?`<br><button id="ackBtn">知道了</button>`:""}</div>`:""}
