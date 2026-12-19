@@ -1,0 +1,52 @@
+   if(body.regen){
+    if(!(me.buildings||[]).length)return send(400,{error:"還沒有建築圖紙，先免費生成一次"});
+    if(me.lingshi<BUILDING_REGEN_COST)
+     return send(400,{error:"靈石不足：重新生成需要 "+BUILDING_REGEN_COST+"，你只有 "+me.lingshi});
+    me.lingshi-=BUILDING_REGEN_COST;
+    me.buildings=[...(me.buildings||[]).filter((b:any)=>b.level>0),...list];
+   }else{
+    if((me.buildings||[]).length)return send(400,{error:"建築圖紙已生成，要換一批請用重新生成"});
+    me.buildings=list;
+   }
+   await saveDb(db);return send(200,{me:pubMe(me)});
+  }
+  if(path==="/api/build"){
+   const now=Date.now();applyIncome(me,now); // 先結算再扣錢，加成不追溯
+   const b=(me.buildings||[])[+body.index];
+   if(!b)return send(400,{error:"找不到這棟建築"});
+   if(b.level>=BUILDING_MAX_LEVEL)return send(400,{error:"「"+b.name+"」已滿級"});
+   const cost=buildCost(b);
+   if(me.lingshi<cost)return send(400,{error:"靈石不足：需要 "+cost+"，你只有 "+me.lingshi});
+   me.lingshi-=cost;b.level+=1;b.lastYieldAt=now;
+   await saveDb(db);return send(200,{me:pubMe(me),building:b,cost});
+  }
+  if(path==="/api/explore"){
+   const now=Date.now();
+   const wait=EXPLORE_COOLDOWN_MS-(now-(me.lastExploreAt||0));
+   if(me.lastExploreAt&&wait>0)
+    return send(400,{error:"秘境冷卻中，還剩 "+Math.ceil(wait/60000)+" 分鐘"});
+   applyIncome(me,now);
+   const applied=applyDelta(me,clampExplore(body.self),false);
+   me.lastExploreAt=now;
+   const headline=String(body.headline||"秘境探險").slice(0,80);
+   db.feed.unshift({headline,sect:me.sect,policy:"秘境探險",at:now});
+   db.feed=db.feed.slice(0,100);
+   await saveDb(db);return send(200,{me:pubMe(me),applied});
+  }
+  if(path==="/api/repeal"){
+   const i=+body.index;
+   if(!(i>=0&&i<me.policies.length))return send(400,{error:"找不到這條政策"});
+   const removed=me.policies.splice(i,1)[0];
+   await saveDb(db);return send(200,{me:pubMe(me),removed});
+  }
+  if(path==="/api/ack"){me.pending=[];await saveDb(db);return send(200,{me:pubMe(me)});}
+  if(path==="/api/chat"){
+   const text=String(body.text||"").trim().slice(0,200);
+   if(!text)return send(400,{error:"訊息不能空"});
+   db.chat.push({who:me.leader,sect:me.sect,text,at:Date.now()});
+   db.chat=db.chat.slice(-200);
+   await saveDb(db);return send(200,{ok:true});
+  }
+  return send(404,{error:"unknown"});
+ }catch(e){return send(500,{error:"伺服器錯誤"})}
+});

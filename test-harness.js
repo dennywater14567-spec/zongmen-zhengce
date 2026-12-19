@@ -224,9 +224,9 @@ for (const ep of ["/api/guest", "/api/register", "/api/login", "/api/claim",
                   "/api/state", "/api/policy", "/api/repeal", "/api/chat",
                   "/api/buildings", "/api/build", "/api/explore"])
   ok(ts.includes(ep), "後端有端點 " + ep);
-const parts = [1, 2, 3].map(i => fs.readFileSync(path.join(root, `edge-parts/part${i}.txt`), "utf8"));
-ok(parts.join("") === ts, "edge-parts 三段拼接 == index.ts");
-parts.forEach((p, i) => ok(p.split("\n").length - 1 < 120, `part${i + 1} 少於 120 行`));
+const parts = [1, 2, 3, 4, 5, 6].map(i => fs.readFileSync(path.join(root, `edge-parts/part${i}.txt`), "utf8"));
+ok(parts.join("") === ts, "edge-parts 六段拼接 == index.ts");
+parts.forEach((p, i) => ok(p.split("\n").length - 1 < 70, `part${i + 1} 少於 70 行`));
 const sql = fs.readFileSync(path.join(root, "supabase.sql"), "utf8");
 ok(sql.includes("zongmen_store") && sql.includes("service_role"), "supabase.sql 建表 + service_role 授權");
 const cfg = fs.readFileSync(path.join(root, "docs/config.js"), "utf8");
