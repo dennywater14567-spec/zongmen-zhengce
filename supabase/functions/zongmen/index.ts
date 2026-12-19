@@ -57,11 +57,41 @@ function applyDelta(u:any,delta:any,shield:boolean){
  return applied;
 }
 function applyIncome(u:any,now:number){
- if(!u.lastIncomeAt){u.lastIncomeAt=now;return 0;}
- const elapsed=now-u.lastIncomeAt;if(elapsed<=0)return 0;
- if(elapsed>=86400000){u.lingshi+=720;u.lastIncomeAt=now;return 720;}
- const gain=Math.floor(elapsed/3600000*30);
- u.lingshi+=gain;u.lastIncomeAt+=gain*120000;return gain;
+ let total=0;
+ if(!u.lastIncomeAt)u.lastIncomeAt=now;
+ else{
+  const elapsed=now-u.lastIncomeAt;
+  if(elapsed>=86400000){u.lingshi+=720;u.lastIncomeAt=now;total+=720;}
+  else if(elapsed>0){const gain=Math.floor(elapsed/3600000*30);
+   u.lingshi+=gain;u.lastIncomeAt+=gain*120000;total+=gain;}
+ }
+ return total+applyPolicyYield(u,now).lingshi;
+}
+// 生效政策持續收益：依頒布時 AI 判定的變化量換算每小時收益（與前端引擎相同）
+// 舊政策（更新前頒布、無收益資料）統一每小時 +12 靈石，從更新後開始算，不追溯
+function policyYield(delta:any){
+ const d=delta||{},pos=(k:string)=>Math.max(0,d[k]||0);
+ return {lingshi:d.lingshi>0?Math.min(40,Math.max(5,Math.round(d.lingshi/10)))
+   :(pos("disciples")+pos("power")+pos("fame")>0?15:0),
+  disciples:pos("disciples")?1:0,power:pos("power")?Math.min(2,Math.max(1,Math.round(d.power/15))):0,
+  fame:pos("fame")?1:0};
+}
+function applyPolicyYield(u:any,now:number){
+ const total:any={lingshi:0,disciples:0,power:0,fame:0};
+ for(const p of u.policies||[]){
+  if(!p.yield){p.yield={lingshi:12,disciples:0,power:0,fame:0};p.lastYieldAt=now;p.yieldAcc={};continue;}
+  if(!p.lastYieldAt){p.lastYieldAt=now;continue;}
+  const hours=Math.min(24,(now-p.lastYieldAt)/3600000); // 最多累積 24 小時
+  if(hours<=0)continue;
+  p.yieldAcc=p.yieldAcc||{};
+  for(const k of KEYS){
+   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0);
+   const g=Math.floor(p.yieldAcc[k]);p.yieldAcc[k]-=g;
+   u[k]=(u[k]||0)+g;total[k]+=g;
+  }
+  p.lastYieldAt=now;
+ }
+ return total;
 }
 function pub(u:any){
  return {id:u.username,leader:u.leader,sect:u.sect,faction:u.faction,guest:!!u.guest,npc:!!u.npc,
@@ -104,7 +134,7 @@ Deno.serve(async(req)=>{
  try{
   if(path==="/api/state"){
    const gained=me&&!me.npc?applyIncome(me,Date.now()):0;
-   if(seeded||gained>0)await saveDb(db);
+   if(seeded||gained>0||(me&&!me.npc&&(me.policies||[]).length))await saveDb(db);
    const all=Object.values(db.users);
    return send(200,{me:me&&!me.npc?pubMe(me):null,
     sects:all.map((u:any)=>pub(u)),
@@ -167,12 +197,13 @@ Deno.serve(async(req)=>{
      target.pending=target.pending.slice(-20);
     }
    }
-   me.policies.push({text:policy,at:now});me.lastPolicyAt=now;
+   const yld=policyYield(appliedSelf);
+   me.policies.push({text:policy,at:now,yield:yld,lastYieldAt:now,yieldAcc:{}});me.lastPolicyAt=now;
    const headline=String(body.headline||policy).slice(0,80);
    db.feed.unshift({headline,sect:me.sect,policy,at:now});
    db.feed=db.feed.slice(0,100);
    await saveDb(db);
-   return send(200,{me:pubMe(me),appliedSelf,appliedTarget,
+   return send(200,{me:pubMe(me),appliedSelf,appliedTarget,yield:yld,
     targetSect:target?target.sect:null});
   }
   if(path==="/api/repeal"){

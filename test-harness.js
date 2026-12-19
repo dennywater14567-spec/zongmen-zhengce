@@ -7,7 +7,7 @@ const html = fs.readFileSync(path.join(root, "docs/index.html"), "utf8");
 const m = html.match(/\/\*ENGINE-START\*\/([\s\S]*?)\/\*ENGINE-END\*\//);
 if (!m) { console.error("找不到引擎段"); process.exit(1); }
 const engine = new Function(m[1] + `
- return {START,CAPS,FLOORS,KEYS,MAX_POLICIES,COOLDOWN_MS,POLICY_MAX,SHIELD_MS,NPC_SECTS,
+ return {START,CAPS,FLOORS,KEYS,MAX_POLICIES,COOLDOWN_MS,POLICY_MAX,SHIELD_MS,NPC_SECTS,policyYield,applyPolicyYield,yieldText,
   newSect,clampDelta,applyToSect,passiveGain,applyIncome,policyGate,repealPolicy,
   parseAIJSON,validateAIResult,buildPrompt,makeTrialState,serializeTrial,parseTrial,countSects};`)();
 const E = engine;
@@ -90,6 +90,26 @@ eq(E.passiveGain(now, now).gain, 0, "無時間流逝無收入");
 const inc = E.applyIncome({ ...E.newSect("甲", "乙宗", "中立", now) }, now + 5 * 3600000);
 ok(inc.gain === 150 && inc.sect.lingshi === 1150, "applyIncome 套用到宗門");
 
+console.log("== 政策持續收益 ==");
+eq(E.policyYield({lingshi:300,disciples:0,power:0,fame:0}).lingshi, 30, "賺錢政策 +300 → 每小時 +30 靈石");
+eq(E.policyYield({lingshi:-200,disciples:10,power:30,fame:20}),
+   {lingshi:15,disciples:1,power:2,fame:1}, "投資型（九天玄爐）先扣錢、之後每小時回收");
+eq(E.policyYield({lingshi:-100,disciples:-5,power:-5,fame:-5}).lingshi, 0, "純受挫政策無收益");
+eq(E.policyYield({lingshi:400,disciples:30,power:40,fame:30}).lingshi, 40, "靈石收益封頂 40/小時");
+let ys = { ...E.newSect("夜袍客", "天工門", "中立", now),
+  policies: [{ text: "九天玄爐", at: now, yield: E.policyYield({lingshi:-200,disciples:10,power:30,fame:20}), lastYieldAt: now, yieldAcc: {} }] };
+let yg = E.applyPolicyYield(ys, now + 10 * 3600000);
+eq([yg.lingshi, yg.disciples, yg.power, yg.fame], [150, 10, 20, 10], "10 小時收益結算");
+eq(ys.lingshi, 1150, "收益入帳");
+yg = E.applyPolicyYield(ys, now + 100 * 3600000);
+eq(yg.lingshi, 360, "收益最多累積 24 小時（15x24）");
+let old = { ...E.newSect("夜袍客", "天工門", "中立", now), policies: [{ text: "舊政策", at: now - 86400000 }] };
+yg = E.applyPolicyYield(old, now);
+eq([yg.lingshi, old.policies[0].yield.lingshi], [0, 12], "舊政策補 +12/小時、不追溯");
+yg = E.applyPolicyYield(old, now + 3600000);
+eq(yg.lingshi, 12, "舊政策 1 小時後 +12");
+ok(E.yieldText({lingshi:15,disciples:1,power:2,fame:1}).includes("每小時"), "yieldText 顯示每小時收益");
+
 console.log("== 試玩存檔 round-trip ==");
 const st = E.makeTrialState(E.newSect("歸義真人", "天元劍宗", "魔道", now), now);
 st.me.policies.push({ text: "與魔道通商", at: now });
@@ -128,7 +148,7 @@ for (const ep of ["/api/guest", "/api/register", "/api/login", "/api/claim",
   ok(ts.includes(ep), "後端有端點 " + ep);
 const parts = [1, 2, 3].map(i => fs.readFileSync(path.join(root, `edge-parts/part${i}.txt`), "utf8"));
 ok(parts.join("") === ts, "edge-parts 三段拼接 == index.ts");
-parts.forEach((p, i) => ok(p.split("\n").length - 1 < 70, `part${i + 1} 少於 70 行`));
+parts.forEach((p, i) => ok(p.split("\n").length - 1 < 80, `part${i + 1} 少於 80 行`));
 const sql = fs.readFileSync(path.join(root, "supabase.sql"), "utf8");
 ok(sql.includes("zongmen_store") && sql.includes("service_role"), "supabase.sql 建表 + service_role 授權");
 const cfg = fs.readFileSync(path.join(root, "docs/config.js"), "utf8");

@@ -57,9 +57,19 @@ function applyDelta(u:any,delta:any,shield:boolean){
  return applied;
 }
 function applyIncome(u:any,now:number){
- if(!u.lastIncomeAt){u.lastIncomeAt=now;return 0;}
- const elapsed=now-u.lastIncomeAt;if(elapsed<=0)return 0;
- if(elapsed>=86400000){u.lingshi+=720;u.lastIncomeAt=now;return 720;}
- const gain=Math.floor(elapsed/3600000*30);
- u.lingshi+=gain;u.lastIncomeAt+=gain*120000;return gain;
+ let total=0;
+ if(!u.lastIncomeAt)u.lastIncomeAt=now;
+ else{
+  const elapsed=now-u.lastIncomeAt;
+  if(elapsed>=86400000){u.lingshi+=720;u.lastIncomeAt=now;total+=720;}
+  else if(elapsed>0){const gain=Math.floor(elapsed/3600000*30);
+   u.lingshi+=gain;u.lastIncomeAt+=gain*120000;total+=gain;}
+ }
+ return total+applyPolicyYield(u,now).lingshi;
 }
+// 生效政策持續收益：依頒布時 AI 判定的變化量換算每小時收益（與前端引擎相同）
+// 舊政策（更新前頒布、無收益資料）統一每小時 +12 靈石，從更新後開始算，不追溯
+function policyYield(delta:any){
+ const d=delta||{},pos=(k:string)=>Math.max(0,d[k]||0);
+ return {lingshi:d.lingshi>0?Math.min(40,Math.max(5,Math.round(d.lingshi/10)))
+   :(pos("disciples")+pos("power")+pos("fame")>0?15:0),

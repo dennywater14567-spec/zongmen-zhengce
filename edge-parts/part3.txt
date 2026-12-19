@@ -1,3 +1,13 @@
+  if(path==="/api/register"){
+   if(!body.leader||!body.sect)return send(400,{error:"先填掌門名和宗門名"});
+   const nameErr=checkSectName();if(nameErr)return send(400,{error:nameErr});
+   const c:any=checkAccount();if(c.error)return send(400,{error:c.error});
+   const u=makeUser(c.un,body.leader,body.sect,body.faction,false);
+   u.salt=rand(8);u.pass=await sha256(u.salt+body.password);
+   const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
+  }
+  if(path==="/api/login"){
+   const u=db.users[String(body.username||"").toLowerCase()];
    if(!u||!u.pass||(await sha256(u.salt+String(body.password||"")))!==u.pass)
     return send(401,{error:"帳號或密碼錯誤"});
    applyIncome(u,Date.now());
@@ -37,12 +47,13 @@
      target.pending=target.pending.slice(-20);
     }
    }
-   me.policies.push({text:policy,at:now});me.lastPolicyAt=now;
+   const yld=policyYield(appliedSelf);
+   me.policies.push({text:policy,at:now,yield:yld,lastYieldAt:now,yieldAcc:{}});me.lastPolicyAt=now;
    const headline=String(body.headline||policy).slice(0,80);
    db.feed.unshift({headline,sect:me.sect,policy,at:now});
    db.feed=db.feed.slice(0,100);
    await saveDb(db);
-   return send(200,{me:pubMe(me),appliedSelf,appliedTarget,
+   return send(200,{me:pubMe(me),appliedSelf,appliedTarget,yield:yld,
     targetSect:target?target.sect:null});
   }
   if(path==="/api/repeal"){

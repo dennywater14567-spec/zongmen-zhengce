@@ -1,3 +1,23 @@
+  disciples:pos("disciples")?1:0,power:pos("power")?Math.min(2,Math.max(1,Math.round(d.power/15))):0,
+  fame:pos("fame")?1:0};
+}
+function applyPolicyYield(u:any,now:number){
+ const total:any={lingshi:0,disciples:0,power:0,fame:0};
+ for(const p of u.policies||[]){
+  if(!p.yield){p.yield={lingshi:12,disciples:0,power:0,fame:0};p.lastYieldAt=now;p.yieldAcc={};continue;}
+  if(!p.lastYieldAt){p.lastYieldAt=now;continue;}
+  const hours=Math.min(24,(now-p.lastYieldAt)/3600000); // 最多累積 24 小時
+  if(hours<=0)continue;
+  p.yieldAcc=p.yieldAcc||{};
+  for(const k of KEYS){
+   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0);
+   const g=Math.floor(p.yieldAcc[k]);p.yieldAcc[k]-=g;
+   u[k]=(u[k]||0)+g;total[k]+=g;
+  }
+  p.lastYieldAt=now;
+ }
+ return total;
+}
 function pub(u:any){
  return {id:u.username,leader:u.leader,sect:u.sect,faction:u.faction,guest:!!u.guest,npc:!!u.npc,
   lingshi:u.lingshi,disciples:u.disciples,power:u.power,fame:u.fame,
@@ -39,7 +59,7 @@ Deno.serve(async(req)=>{
  try{
   if(path==="/api/state"){
    const gained=me&&!me.npc?applyIncome(me,Date.now()):0;
-   if(seeded||gained>0)await saveDb(db);
+   if(seeded||gained>0||(me&&!me.npc&&(me.policies||[]).length))await saveDb(db);
    const all=Object.values(db.users);
    return send(200,{me:me&&!me.npc?pubMe(me):null,
     sects:all.map((u:any)=>pub(u)),
@@ -53,13 +73,3 @@ Deno.serve(async(req)=>{
    const u=makeUser("guest_"+rand(4),body.leader,body.sect,body.faction,true);
    const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
   }
-  if(path==="/api/register"){
-   if(!body.leader||!body.sect)return send(400,{error:"先填掌門名和宗門名"});
-   const nameErr=checkSectName();if(nameErr)return send(400,{error:nameErr});
-   const c:any=checkAccount();if(c.error)return send(400,{error:c.error});
-   const u=makeUser(c.un,body.leader,body.sect,body.faction,false);
-   u.salt=rand(8);u.pass=await sha256(u.salt+body.password);
-   const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
-  }
-  if(path==="/api/login"){
-   const u=db.users[String(body.username||"").toLowerCase()];

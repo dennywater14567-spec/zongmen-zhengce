@@ -80,7 +80,42 @@ function passiveGain(lastAt,now){
 }
 function applyIncome(sect,now){
  const {gain,nextLastAt}=passiveGain(sect.lastIncomeAt,now);
- return {sect:{...sect,lingshi:sect.lingshi+gain,lastIncomeAt:nextLastAt},gain};
+ const next={...sect,lingshi:sect.lingshi+gain,lastIncomeAt:nextLastAt,
+  policies:(sect.policies||[]).map(p=>({...p}))};
+ const yg=applyPolicyYield(next,now);
+ return {sect:next,gain:gain+yg.lingshi,yieldGain:yg};
+}
+// 生效政策持續收益：依頒布時 AI 判定的變化量換算每小時收益（投資型先扣錢、之後回收）
+// 舊政策（更新前頒布、無收益資料）統一每小時 +12 靈石，從更新後開始算，不追溯
+function policyYield(delta){
+ const d=delta||{},pos=k=>Math.max(0,d[k]||0);
+ return {lingshi:d.lingshi>0?Math.min(40,Math.max(5,Math.round(d.lingshi/10)))
+   :(pos("disciples")+pos("power")+pos("fame")>0?15:0),
+  disciples:pos("disciples")?1:0,power:pos("power")?Math.min(2,Math.max(1,Math.round(d.power/15))):0,
+  fame:pos("fame")?1:0};
+}
+function applyPolicyYield(sect,now){
+ const total={lingshi:0,disciples:0,power:0,fame:0};
+ for(const p of sect.policies||[]){
+  if(!p.yield){p.yield={lingshi:12,disciples:0,power:0,fame:0};p.lastYieldAt=now;p.yieldAcc={};continue;}
+  if(!p.lastYieldAt){p.lastYieldAt=now;continue;}
+  const hours=Math.min(24,(now-p.lastYieldAt)/3600000); // 最多累積 24 小時
+  if(hours<=0)continue;
+  p.yieldAcc=p.yieldAcc||{};
+  for(const k of KEYS){
+   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0);
+   const g=Math.floor(p.yieldAcc[k]);p.yieldAcc[k]-=g;
+   sect[k]=(sect[k]||0)+g;total[k]+=g;
+  }
+  p.lastYieldAt=now;
+ }
+ return total;
+}
+function yieldText(y){
+ if(!y)return "";
+ const names={lingshi:"靈石",disciples:"弟子",power:"戰力",fame:"聲望"};
+ const parts=KEYS.filter(k=>y[k]>0).map(k=>names[k]+" +"+y[k]);
+ return parts.length?"每小時 "+parts.join("、"):"";
 }
 function policyGate(me,now){
  if((me.policies||[]).length>=MAX_POLICIES)
@@ -267,13 +302,14 @@ function render(){
   <div class="story">${esc(lastResult.story)}</div>
   ${deltaHtml("你的宗門",lastResult.appliedSelf)}
   ${lastResult.targetSect?deltaHtml(lastResult.targetSect,lastResult.appliedTarget):""}
+  ${lastResult.yield&&yieldText(lastResult.yield)?`<div class="mut">⏳ 這條政策生效期間持續收益：${yieldText(lastResult.yield)}（最多累積 24 小時，廢止就停）</div>`:""}
   ${lastResult.reaction?`<div class="mut">💬 ${esc(lastResult.reaction)}</div>`:""}</div>`:""}
  <div class="card"><h2>📋 現行政策（${(m.policies||[]).length}/${MAX_POLICIES}）</h2>
   ${(m.policies||[]).length?m.policies.map((p,i)=>`<div class="sectRow">
-    <span>「${esc(p.text)}」<span class="mut">${fmtTime(p.at)}</span></span>
+    <span>「${esc(p.text)}」<span class="mut">${fmtTime(p.at)}${yieldText(p.yield)?" · ⏳"+yieldText(p.yield):""}</span></span>
     <button data-repeal="${i}">廢止</button></div>`).join("")
    :'<div class="mut">尚無政策。頒布第一條掌門令吧。</div>'}
-  <div class="mut">廢止免費，不用等 AI。</div></div>
+  <div class="mut">廢止免費，不用等 AI；廢止後該政策的持續收益就停了。</div></div>
  <div class="card"><h2>🏆 修仙界宗門榜（依聲望）</h2>
   ${sects.map((s,i)=>{const isMe=ONLINE?s.id===m.id:s.sect===m.sect;return `<div class="sectRow">
    <span>${i+1}. <b>${esc(s.sect)}</b>（${esc(s.faction)}）
@@ -353,14 +389,14 @@ async function issuePolicy(){
    const d=await api("/api/policy",{policy,targetId:target?target.id:null,
     headline:String(j.headline).slice(0,80),story:String(j.story).slice(0,600),
     reaction:String(j.reaction||"").slice(0,120),self:selfDelta,target:targetDelta});
-   lastResult={headline:j.headline,story:j.story,reaction:j.reaction,
+   lastResult={headline:j.headline,story:j.story,reaction:j.reaction,yield:d.yield,
     appliedSelf:d.appliedSelf,appliedTarget:d.appliedTarget,targetSect:d.targetSect};
   }else{
    const now=Date.now();
    const inc=applyIncome(trial.me,now);trial.me=inc.sect;
    const r1=applyToSect(trial.me,selfDelta,false);
    trial.me={...r1.sect,lastPolicyAt:now,
-    policies:[...trial.me.policies,{text:policy,at:now}]};
+    policies:[...trial.me.policies,{text:policy,at:now,yield:policyYield(selfDelta),lastYieldAt:now,yieldAcc:{}}]};
    let appliedTarget=null;
    if(target){
     const idx=trial.npcs.findIndex(s=>s.sect===target.sect);
@@ -369,7 +405,7 @@ async function issuePolicy(){
    }
    trial.feed.unshift({headline:j.headline,sect:trial.me.sect,policy,at:now});
    trial.feed=trial.feed.slice(0,50);saveTrial();
-   lastResult={headline:j.headline,story:j.story,reaction:j.reaction,
+   lastResult={headline:j.headline,story:j.story,reaction:j.reaction,yield:policyYield(selfDelta),
     appliedSelf:r1.applied,appliedTarget,targetSect:target?target.sect:null};
   }
   draftPolicy="";
