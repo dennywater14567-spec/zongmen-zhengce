@@ -132,7 +132,7 @@ parts.forEach((p, i) => ok(p.split("\n").length - 1 < 70, `part${i + 1} 少於 7
 const sql = fs.readFileSync(path.join(root, "supabase.sql"), "utf8");
 ok(sql.includes("zongmen_store") && sql.includes("service_role"), "supabase.sql 建表 + service_role 授權");
 const cfg = fs.readFileSync(path.join(root, "docs/config.js"), "utf8");
-ok(cfg.includes('window.API_BASE=""'), "config.js 預設試玩版（API_BASE 空）");
+ok(cfg.includes('functions/v1/zongmen'), "config.js 已接線上後端（API_BASE 指向 zongmen 函數）");
 ok(html.includes("試玩版") && html.includes("NPC"), "前端標明試玩版/NPC");
 ok(!/本地代班|fallback.*裁定|templateAdjudicat/.test(html.replace("絕不用本地模板代班", "")),
    "前端無本地代班裁定");
