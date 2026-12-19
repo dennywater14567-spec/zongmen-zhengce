@@ -1,0 +1,429 @@
+<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>宗門政策：掌門令</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--text:#e6edf3;--mut:#8b949e;--acc:#d4a017;--bad:#f85149;--good:#3fb950}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,"Noto Sans TC",sans-serif}
+header{padding:14px;text-align:center;border-bottom:1px solid var(--line)}h1{margin:0;font-size:23px;color:var(--acc)}
+.mut{color:var(--mut);font-size:13px;line-height:1.6}main{max-width:720px;margin:0 auto;padding:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+h2{margin:0 0 8px;font-size:17px}label{font-size:14px;color:var(--mut)}
+input,textarea,select{width:100%;padding:12px;margin:6px 0;border-radius:8px;border:1px solid var(--line);background:#0d1117;color:var(--text);font-size:16px}
+button{padding:12px 16px;min-height:48px;border-radius:8px;border:1px solid var(--line);background:#21262d;color:var(--text);font-size:15px;cursor:pointer}
+button.act{background:var(--acc);color:#000;font-weight:700;border:none;width:100%;font-size:17px}
+button:disabled{opacity:.5}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.stats{display:flex;gap:14px;flex-wrap:wrap;font-size:16px;margin:6px 0}
+.chip{padding:8px 12px;min-height:40px;border-radius:20px;font-size:14px}
+.story{line-height:1.9;font-size:16px;white-space:pre-wrap}
+.headline{font-size:19px;font-weight:700;color:var(--acc);line-height:1.5}
+.delta{font-size:15px;margin:4px 0}.pos{color:var(--good)}.neg{color:var(--bad)}
+.sectRow{display:flex;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line);padding:9px 0;font-size:15px}
+.tag{font-size:12px;border:1px solid var(--line);border-radius:10px;padding:1px 7px;color:var(--mut)}
+.tag.npc{color:#79c0ff}.tag.me{color:var(--acc);border-color:var(--acc)}
+#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#21262d;border:1px solid var(--acc);
+ padding:10px 16px;border-radius:10px;display:none;z-index:9;max-width:92%;text-align:center}
+hr{border-color:var(--line)}
+</style></head><body>
+<header><h1>📜 宗門政策：掌門令</h1><div class="mut">你寫政策，AI 裁定後果，波及整個修仙界</div></header>
+<main id="main">載入中…</main><div id="toast"></div>
+<script src="config.js"></script>
+<script>
+"use strict";
+/*ENGINE-START*/
+// ===== 純引擎（無 DOM，test-harness.js 會抽出這段測試；後端 index.ts 用同一組數字）=====
+const START={lingshi:1000,disciples:50,power:100,fame:0};
+const CAPS={self:{lingshi:[-250,400],disciples:[-10,30],power:[-15,40],fame:[-15,30]},
+            target:{lingshi:[-120,200],disciples:[-8,15],power:[-12,20],fame:[-12,20]}};
+const FLOORS={lingshi:0,disciples:5,power:10,fame:-Infinity};
+const KEYS=["lingshi","disciples","power","fame"];
+const MAX_POLICIES=3,COOLDOWN_MS=120000,POLICY_MAX=80,SHIELD_MS=86400000;
+const NPC_SECTS=[
+ ["玄天宗","正道",8000,800,900,500],["金剛寺","正道",5000,600,800,420],
+ ["百花谷","正道",6000,500,650,450],["御獸宗","正道",4500,550,750,380],
+ ["天陣宗","正道",5500,450,700,400],["天蠱宗","魔道",7000,650,850,300],
+ ["血煞門","魔道",4000,500,820,180],["陰魂宗","魔道",4800,520,780,200],
+ ["魅影門","魔道",4200,480,720,220],["屍傀宗","魔道",4600,600,760,150],
+ ["神器宗","中立",12000,400,600,350],["仙丹宗","中立",11000,380,550,380],
+ ["文墨書院","中立",8000,450,400,600]
+].map(a=>({id:"npc:"+a[0],sect:a[0],faction:a[1],leader:"NPC 掌門",npc:true,
+  lingshi:a[2],disciples:a[3],power:a[4],fame:a[5],policies:[],createdAt:0}));
+function newSect(leader,sect,faction,now){
+ return {leader:String(leader||"").slice(0,12),sect:String(sect||"").slice(0,12),
+  faction:["正道","魔道","中立"].includes(faction)?faction:"中立",
+  lingshi:START.lingshi,disciples:START.disciples,power:START.power,fame:START.fame,
+  policies:[],pending:[],createdAt:now,lastPolicyAt:0,lastIncomeAt:now};
+}
+function clampDelta(d,kind){
+ const caps=CAPS[kind],out={};
+ for(const k of KEYS){const v=Math.round(+(d&&d[k])||0);
+  out[k]=Math.max(caps[k][0],Math.min(caps[k][1],v));}
+ return out;
+}
+// 把 delta 套到宗門（純函數，不改原物件）；shield=true 時負面效果減半（新手護盾）
+function applyToSect(sect,delta,shield){
+ const next={...sect},applied={};
+ for(const k of KEYS){
+  let v=delta[k]||0;
+  if(shield&&v<0)v=Math.trunc(v/2);
+  const nv=Math.max(FLOORS[k],(sect[k]||0)+v);
+  applied[k]=nv-(sect[k]||0);next[k]=nv;
+ }
+ return {sect:next,applied};
+}
+// 被動收入：+30 靈石/小時，最多累積 24 小時（720）
+function passiveGain(lastAt,now){
+ if(!lastAt||now<=lastAt)return {gain:0,nextLastAt:lastAt||now};
+ const elapsed=now-lastAt;
+ if(elapsed>=86400000)return {gain:720,nextLastAt:now};
+ const gain=Math.floor(elapsed/3600000*30);
+ return {gain,nextLastAt:lastAt+gain*120000}; // 每 1 靈石 = 2 分鐘，保留餘數
+}
+function applyIncome(sect,now){
+ const {gain,nextLastAt}=passiveGain(sect.lastIncomeAt,now);
+ return {sect:{...sect,lingshi:sect.lingshi+gain,lastIncomeAt:nextLastAt},gain};
+}
+function policyGate(me,now){
+ if((me.policies||[]).length>=MAX_POLICIES)
+  return {ok:false,reason:"同時最多生效 "+MAX_POLICIES+" 條政策，先廢止一條",waitSec:0};
+ const wait=COOLDOWN_MS-(now-(me.lastPolicyAt||0));
+ if(wait>0)return {ok:false,reason:"政策冷卻中",waitSec:Math.ceil(wait/1000)};
+ return {ok:true,reason:"",waitSec:0};
+}
+function repealPolicy(me,index){
+ if(index<0||index>=(me.policies||[]).length)return null;
+ const policies=me.policies.slice();const removed=policies.splice(index,1)[0];
+ return {me:{...me,policies},removed};
+}
+function parseAIJSON(t){
+ t=String(t||"").replace(/```json|```/gi,"");
+ const a=t.indexOf("{"),b=t.lastIndexOf("}");
+ if(a<0||b<a)throw new Error("AI 回傳格式不對");
+ return JSON.parse(t.slice(a,b+1).replace(/,\s*([}\]])/g,"$1"));
+}
+function validateAIResult(j){
+ if(!j||typeof j!=="object")throw new Error("AI 回傳格式不對");
+ if(!j.story||String(j.story).length<30)throw new Error("AI 故事太短");
+ if(!j.headline)throw new Error("AI 沒有給標題");
+ const all=[j.headline,j.story,j.reaction||""].join(" ");
+ if(/[A-Za-z]{3,}/.test(all))throw new Error("AI 回傳夾了英文");
+ if(!j.self||typeof j.self!=="object")throw new Error("AI 沒有給數值");
+ // 數值必須是「變化量」：遠超上限代表 AI 回了總數，判定格式錯誤觸發重試
+ for(const [kind,obj] of [["self",j.self],["target",j.target]]){
+  if(!obj)continue;
+  for(const k of KEYS){
+   const cap=Math.max(Math.abs(CAPS[kind][k][0]),Math.abs(CAPS[kind][k][1]));
+   if(Math.abs(+obj[k]||0)>cap*2)throw new Error("AI 數值像總數不是變化量");
+  }
+ }
+ return j;
+}
+function countSects(sects){ // 真人數永遠排除 NPC
+ const list=sects||[];const npc=list.filter(x=>x.npc).length;
+ return {real:list.length-npc,npc};
+}
+function statLine(s){return "靈石"+s.lingshi+"、弟子"+s.disciples+"、戰力"+s.power+"、聲望"+s.fame;}
+function buildPrompt(me,target,others,feed,policy){
+ const active=(me.policies||[]).length?me.policies.map(p=>"「"+p.text+"」").join("、"):"無";
+ const otherLines=others.slice(0,14).map(s=>s.sect+"（"+s.faction+(s.npc?"，NPC宗門":"")+"，"+statLine(s)+"）").join("；");
+ const recent=(feed||[]).slice(0,5).map(f=>f.headline).filter(Boolean).join("；")||"天下太平，尚無大事";
+ return "你是修仙界的天道裁判，裁定一位掌門頒布的宗門政策造成什麼後果。\n"+
+ "掌門「"+me.leader+"」的宗門「"+me.sect+"」（"+me.faction+"）："+statLine(me)+"。現行政策："+active+"。\n"+
+ (target?"政策針對的宗門：「"+target.sect+"」（"+target.faction+(target.npc?"，NPC宗門，不會主動反制":"，掌門"+target.leader)+"）："+statLine(target)+"。\n"
+        :"政策針對全修仙界，沒有特定對象。\n")+
+ "修仙界其他宗門："+otherLines+"。\n最近大事："+recent+"。\n"+
+ "掌門頒布的新政策：「"+policy+"」\n"+
+ "裁定規則：全部繁體中文，禁止簡體字，禁止任何英文單字。"+
+ "最重要：合理、負擔得起的政策約八成應該成功，收益明顯大於代價，讓掌門感覺頒布政策是划算的；代價要溫和，不要動不動大扣。"+
+ "招募、建設、通商、收徒、發放獎勵這類正常經營政策，原則上都該帶來淨收益：可以花一些靈石，但弟子、戰力、聲望或靈石收入的收穫要明顯超過花費。"+
+ "只有離譜許願式（例如憑空變出寶物、直接無敵）、自相矛盾、宗門明顯負擔不起，或主動招惹實力遠強於自己的宗門，才給真正的受挫；即使受挫，也要給部分收穫，不要純虧損。"+
+ "多數政策造成小到中等的變化，成功時收益可以大方一點，但不要動不動給滿上限。"+
+ "不能直接摧毀或弄垮另一個宗門，只能透過挖角弟子、貿易、移民、輿論、邊境衝突間接影響，對方之後可以頒布政策反制。"+
+ "數值是變化量，不是總數，可以是負數：例如花掉三百靈石就寫負三百，不要寫剩多少靈石。"+
+ "自己靈石變化在負二百五十到正四百之間、弟子負十到正三十、戰力負十五到正四十、聲望負十五到正三十；"+
+ "對方靈石變化負一百二十到正二百、弟子負八到正十五、戰力負十二到正二十、聲望負十二到正二十。"+
+ "故事裡不要寫出變化後的總數。\n"+
+ "只回傳 JSON，不要其他文字：{\"headline\":\"像修仙日報新聞標題，一句話\",\"story\":\"一百五十到二百五十字的後果故事，有畫面感\","
+ +"\"self\":{\"lingshi\":整數,\"disciples\":整數,\"power\":整數,\"fame\":整數},"
+ +(target?"\"target\":{\"lingshi\":整數,\"disciples\":整數,\"power\":整數,\"fame\":整數},":"\"target\":null,")
+ +"\"reaction\":\"受影響宗門掌門的一句話反應，沒有對象就寫修仙界輿論一句話\"}";
+}
+function makeTrialState(me,now){
+ return {me,npcs:JSON.parse(JSON.stringify(NPC_SECTS)),feed:[],createdAt:now};
+}
+function serializeTrial(state){return JSON.stringify(state);}
+function parseTrial(json){
+ const s=JSON.parse(json);
+ if(!s||!s.me||!s.me.sect)throw new Error("存檔損壞");
+ s.npcs=Array.isArray(s.npcs)&&s.npcs.length?s.npcs:JSON.parse(JSON.stringify(NPC_SECTS));
+ s.feed=Array.isArray(s.feed)?s.feed:[];
+ s.me.policies=s.me.policies||[];s.me.pending=s.me.pending||[];
+ return s;
+}
+/*ENGINE-END*/
+
+// ===== 前端 =====
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>\"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const ONLINE=!!(window.API_BASE&&String(window.API_BASE).trim());
+const EXAMPLES=["高薪招募築基期弟子","與魔道通商，賣丹藥賺靈石","閉關鎖宗，苦修三年","開山門廣收凡人弟子","懸賞通緝叛宗弟子","把宗門靈田租給散修收租"];
+let trial=null;        // 試玩版狀態
+let online=null;       // 線上版 {me,sects,feed,chat}
+let lastResult=null;   // 最近一次裁定結果（顯示用）
+let draftPolicy="",draftTarget="",draftChat=""; // 輸入草稿，重繪不遺失
+function toast(m){const t=$("toast");t.textContent=m;t.style.display="block";setTimeout(()=>t.style.display="none",4000);}
+function fmtTime(at){return new Date(at).toLocaleString("zh-TW",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});}
+function deltaHtml(label,d){
+ if(!d)return "";
+ const names={lingshi:"靈石",disciples:"弟子",power:"戰力",fame:"聲望"};
+ const parts=KEYS.filter(k=>d[k]).map(k=>
+  `<span class="${d[k]>0?"pos":"neg"}">${names[k]} ${d[k]>0?"+":""}${d[k]}</span>`);
+ return `<div class="delta">${esc(label)}：${parts.length?parts.join("　"):"無變化"}</div>`;
+}
+async function api(path,body){
+ const r=await fetch(window.API_BASE+path,{method:body?"POST":"GET",
+  headers:{"Content-Type":"application/json",
+   ...(localStorage.zongmen_token?{Authorization:"Bearer "+localStorage.zongmen_token}:{})},
+  body:body?JSON.stringify(body):undefined});
+ const d=await r.json().catch(()=>({}));
+ if(!r.ok)throw new Error(d.error||"伺服器錯誤");
+ return d;
+}
+// 真 AI 裁定：失敗就重試（降溫），三次都失敗就報錯，絕不用本地模板代班
+async function aiAdjudicate(prompt){
+ let lastErr=null;
+ for(const temp of [0.9,0.6,0.3]){
+  try{
+   const r=await fetch("https://api.jarvisclaw.ai/v1/chat/completions",{method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({model:"auto/free",temperature:temp,max_tokens:1200,messages:[
+     {role:"system",content:"你是修仙宗門政策遊戲的天道裁判，只回傳要求的 JSON。全部繁體中文，禁止簡體字，禁止英文單字。"},
+     {role:"user",content:prompt}]})});
+   if(!r.ok)throw new Error("AI 服務暫時無法使用");
+   const d=await r.json();
+   return validateAIResult(parseAIJSON(d.choices?.[0]?.message?.content||""));
+  }catch(e){lastErr=e;}
+ }
+ throw new Error("AI 裁定失敗（"+(lastErr?.message||"未知原因")+"），沒有扣任何東西，請再試一次");
+}
+function me(){return ONLINE?online?.me:trial?.me;}
+function allSects(){return ONLINE?(online?.sects||[]):[trial.me,...trial.npcs];}
+function saveTrial(){localStorage.zongmen_trial_v1=serializeTrial(trial);}
+async function load(){
+ if(ONLINE){
+  try{online=await api("/api/state");render();}
+  catch(e){$("main").innerHTML=`<div class="card">連不上伺服器：${esc(e.message)}<br><br>
+   <button class="act" onclick="load()">重試</button></div>`;}
+ }else{
+  try{trial=localStorage.zongmen_trial_v1?parseTrial(localStorage.zongmen_trial_v1):null;}
+  catch(e){trial=null;}
+  if(trial){const r=applyIncome(trial.me,Date.now());trial.me=r.sect;
+   if(r.gain>0){saveTrial();setTimeout(()=>toast("宗門產業收入 +"+r.gain+" 靈石"),300);}}
+  render();
+ }
+}
+function render(){
+ const m=me();
+ if(!m)return renderStart();
+ const sects=allSects().slice().sort((a,b)=>b.fame-a.fame||b.power-a.power);
+ const targets=allSects().filter(s=>ONLINE?s.id!==m.id:s.sect!==m.sect);
+ $("main").innerHTML=`
+ <div class="card">
+  <h2>${esc(m.sect)} <span class="tag">${esc(m.faction)}</span>
+   <span class="tag ${ONLINE?"":"npc"}">${ONLINE?"🌐 線上真人版":"🧪 試玩版（其他宗門是 NPC）"}</span></h2>
+  <div class="mut">掌門 ${esc(m.leader)}${ONLINE&&m.guest?"（免註冊，建議綁定帳號）":""}</div>
+  <div class="stats"><span>💎 靈石 ${m.lingshi}</span><span>👥 弟子 ${m.disciples}</span>
+   <span>⚔️ 戰力 ${m.power}</span><span>🏆 聲望 ${m.fame}</span></div>
+  <div class="mut">宗門產業每小時 +30 靈石（最多累積 24 小時）</div>
+  ${ONLINE?`<div class="mut">真人玩家 ${countSects(allSects()).real} 家 · NPC 宗門 ${countSects(allSects()).npc} 家（沒人時陪你玩，真人來了照樣互相影響）</div>`:""}
+  ${m.pending?.length?`<div style="color:var(--acc);margin-top:8px">📩 ${m.pending.map(esc).join("<br>")}
+   ${ONLINE?`<br><button id="ackBtn">知道了</button>`:""}</div>`:""}
+  <div class="row" style="margin-top:10px">
+   ${ONLINE?`<button id="logoutBtn">🚪 登出</button>
+    ${m.guest?`<button id="claimToggle">🔐 綁定帳號</button>`:""}`
+           :`<button id="resetBtn">🗑️ 重置試玩存檔</button>`}
+  </div>
+  ${ONLINE&&m.guest?`<div id="claimBox" style="display:none">
+   <input id="claimUser" placeholder="帳號（英文小寫/數字/底線）">
+   <input id="claimPass" type="password" placeholder="密碼（至少 6 碼）">
+   <button class="act" id="claimBtn">綁定帳號</button></div>`:""}
+ </div>
+ <div class="card"><h2>📜 頒布掌門令</h2>
+  <label>政策針對誰？</label>
+  <select id="targetSel">
+   <option value="">🌍 全修仙界（不針對特定宗門）</option>
+   ${targets.map(s=>`<option value="${esc(ONLINE?s.id:s.sect)}" ${draftTarget===(ONLINE?s.id:s.sect)?"selected":""}>
+    ${esc(s.sect)}（${esc(s.faction)}${s.npc?"，NPC":ONLINE?"，真人掌門 "+esc(s.leader):"，NPC"}）</option>`).join("")}
+  </select>
+  <div class="row">${EXAMPLES.map(e=>`<button class="chip" data-ex="${esc(e)}">${esc(e)}</button>`).join("")}</div>
+  <textarea id="policyInput" rows="3" maxlength="${POLICY_MAX}"
+   placeholder="用你自己的話寫一條政策，例如：高薪挖角隔壁宗門的築基弟子">${esc(draftPolicy)}</textarea>
+  <div class="mut"><span id="charCount">${draftPolicy.length}</span>/${POLICY_MAX} 字 ·
+   現行政策 ${(m.policies||[]).length}/${MAX_POLICIES} 條 · <span id="cdText"></span></div>
+  <button class="act" id="issueBtn">🤖 頒布政策，請 AI 裁定</button>
+  <div class="mut">AI 裁定約需 10–25 秒。合理政策大多會成功、收益大於代價；只有離譜許願或招惹太強的宗門才容易受挫。不能直接弄垮別人，只能間接影響。</div>
+ </div>
+ ${lastResult?`<div class="card"><div class="mut">📰 修仙日報</div>
+  <div class="headline">${esc(lastResult.headline)}</div>
+  <div class="story">${esc(lastResult.story)}</div>
+  ${deltaHtml("你的宗門",lastResult.appliedSelf)}
+  ${lastResult.targetSect?deltaHtml(lastResult.targetSect,lastResult.appliedTarget):""}
+  ${lastResult.reaction?`<div class="mut">💬 ${esc(lastResult.reaction)}</div>`:""}</div>`:""}
+ <div class="card"><h2>📋 現行政策（${(m.policies||[]).length}/${MAX_POLICIES}）</h2>
+  ${(m.policies||[]).length?m.policies.map((p,i)=>`<div class="sectRow">
+    <span>「${esc(p.text)}」<span class="mut">${fmtTime(p.at)}</span></span>
+    <button data-repeal="${i}">廢止</button></div>`).join("")
+   :'<div class="mut">尚無政策。頒布第一條掌門令吧。</div>'}
+  <div class="mut">廢止免費，不用等 AI。</div></div>
+ <div class="card"><h2>🏆 修仙界宗門榜（依聲望）</h2>
+  ${sects.map((s,i)=>{const isMe=ONLINE?s.id===m.id:s.sect===m.sect;return `<div class="sectRow">
+   <span>${i+1}. <b>${esc(s.sect)}</b>（${esc(s.faction)}）
+    ${isMe?'<span class="tag me">你</span>':s.npc?'<span class="tag npc">NPC</span>':'<span class="tag">真人</span>'}
+    ${ONLINE&&s.shield?'<span class="tag">🛡️新手護盾</span>':""}<br>
+    <span class="mut">掌門 ${esc(s.leader)} · 靈石 ${s.lingshi} · 弟子 ${s.disciples} · 戰力 ${s.power} · 聲望 ${s.fame}</span></span>
+  </div>`;}).join("")}
+  ${ONLINE?'<div class="mut">標 NPC 的是電腦宗門，不會主動頒布政策，但你的政策可以波及它們；標真人的才是真人玩家。</div>'
+          :'<div class="mut">試玩版的其他宗門是 NPC，不會主動頒布政策；上線版才是真人互相影響。</div>'}
+ </div>
+ <div class="card"><h2>🌍 修仙界大事</h2>
+  ${feedList().length?feedList().map(f=>`<div style="padding:7px 0;border-bottom:1px solid var(--line)">
+    <b>${esc(f.headline)}</b><br><span class="mut">${esc(f.sect)} 頒布「${esc(f.policy)}」· ${fmtTime(f.at)}</span></div>`).join("")
+   :'<div class="mut">天下太平，尚無大事。</div>'}
+ </div>
+ ${ONLINE?`<div class="card"><h2>💬 論道台（真人聊天）</h2>
+  <div id="chatBox" style="max-height:40vh;overflow:auto">${(online.chat||[]).map(c=>
+   `<div style="padding:4px 0"><b>${esc(c.who)}</b>（${esc(c.sect)}）：${esc(c.text)}</div>`).join("")||'<div class="mut">還沒人說話。</div>'}</div>
+  <input id="chatInput" placeholder="說點什麼…" value="${esc(draftChat)}">
+  <div class="row"><button class="act" id="chatBtn" style="flex:1">送出</button>
+  <button id="refreshBtn">🔄 刷新</button></div></div>`
+ :`<div class="card"><h2>💬 論道台</h2><div class="mut">真人聊天在線上版開放，試玩版先跟 NPC 宗門過招。</div></div>`}`;
+ bindGame();updateCooldown();
+}
+function feedList(){return ONLINE?(online.feed||[]):(trial.feed||[]);}
+function bindGame(){
+ const pi=$("policyInput");
+ pi.oninput=()=>{draftPolicy=pi.value;$("charCount").textContent=pi.value.length;};
+ $("targetSel").onchange=e=>{draftTarget=e.target.value;};
+ document.querySelectorAll("[data-ex]").forEach(b=>b.onclick=()=>{
+  draftPolicy=b.dataset.ex;pi.value=draftPolicy;$("charCount").textContent=draftPolicy.length;pi.focus();});
+ $("issueBtn").onclick=issuePolicy;
+ document.querySelectorAll("[data-repeal]").forEach(b=>b.onclick=()=>repeal(+b.dataset.repeal));
+ const rb=$("resetBtn");if(rb)rb.onclick=()=>{
+  if(confirm("確定重置試玩存檔？宗門和政策都會消失。")){
+   localStorage.removeItem("zongmen_trial_v1");trial=null;lastResult=null;draftPolicy="";render();}};
+ const lb=$("logoutBtn");if(lb)lb.onclick=()=>{
+  if(confirm(me().guest?"免註冊宗門登出後回不來，建議先綁定。確定登出？":"確定登出？")){
+   localStorage.removeItem("zongmen_token");online=null;lastResult=null;load();}};
+ const ct=$("claimToggle");if(ct)ct.onclick=()=>{$("claimBox").style.display="block";};
+ const cb=$("claimBtn");if(cb)cb.onclick=async()=>{try{
+  await api("/api/claim",{username:$("claimUser").value,password:$("claimPass").value});
+  toast("綁定成功！以後用帳號密碼登入");load();}catch(e){toast(e.message);}};
+ const ack=$("ackBtn");if(ack)ack.onclick=async()=>{try{await api("/api/ack",{});load();}catch(e){toast(e.message);}};
+ const ci=$("chatInput");if(ci)ci.oninput=()=>{draftChat=ci.value;};
+ const chb=$("chatBtn");if(chb)chb.onclick=async()=>{
+  const t=draftChat.trim();if(!t)return;
+  try{await api("/api/chat",{text:t});draftChat="";load();}catch(e){toast(e.message);}};
+ const rf=$("refreshBtn");if(rf)rf.onclick=()=>load();
+ const box=$("chatBox");if(box)box.scrollTop=1e9;
+}
+// 冷卻倒數只更新自己的文字節點，絕不重繪含輸入框的容器
+function updateCooldown(){
+ const m=me(),cd=$("cdText"),btn=$("issueBtn");
+ if(!m||!cd||!btn)return;
+ const gate=policyGate(m,Date.now());
+ cd.textContent=gate.ok?"可以頒布新政策":(gate.waitSec>0?"冷卻還剩 "+gate.waitSec+" 秒":gate.reason);
+ if(!btn.dataset.busy)btn.disabled=!gate.ok;
+}
+setInterval(updateCooldown,500);
+async function issuePolicy(){
+ const m=me(),policy=draftPolicy.trim();
+ if(!policy)return toast("先寫一條政策");
+ if(policy.length>POLICY_MAX)return toast("政策最多 "+POLICY_MAX+" 字");
+ const gate=policyGate(m,Date.now());
+ if(!gate.ok)return toast(gate.waitSec>0?"冷卻還剩 "+gate.waitSec+" 秒":gate.reason);
+ const targets=allSects().filter(s=>ONLINE?s.id!==m.id:s.sect!==m.sect);
+ const target=draftTarget?targets.find(s=>(ONLINE?s.id:s.sect)===draftTarget)||null:null;
+ const btn=$("issueBtn");btn.dataset.busy="1";btn.disabled=true;
+ btn.textContent="🤖 AI 裁定中…約 10–25 秒";
+ try{
+  const prompt=buildPrompt(m,target,targets,feedList(),policy);
+  const j=await aiAdjudicate(prompt); // 失敗會 throw：不扣東西、不進冷卻
+  const selfDelta=clampDelta(j.self,"self");
+  const targetDelta=target?clampDelta(j.target,"target"):null;
+  if(ONLINE){
+   const d=await api("/api/policy",{policy,targetId:target?target.id:null,
+    headline:String(j.headline).slice(0,80),story:String(j.story).slice(0,600),
+    reaction:String(j.reaction||"").slice(0,120),self:selfDelta,target:targetDelta});
+   lastResult={headline:j.headline,story:j.story,reaction:j.reaction,
+    appliedSelf:d.appliedSelf,appliedTarget:d.appliedTarget,targetSect:d.targetSect};
+  }else{
+   const now=Date.now();
+   const inc=applyIncome(trial.me,now);trial.me=inc.sect;
+   const r1=applyToSect(trial.me,selfDelta,false);
+   trial.me={...r1.sect,lastPolicyAt:now,
+    policies:[...trial.me.policies,{text:policy,at:now}]};
+   let appliedTarget=null;
+   if(target){
+    const idx=trial.npcs.findIndex(s=>s.sect===target.sect);
+    const r2=applyToSect(trial.npcs[idx],targetDelta,false);
+    trial.npcs[idx]=r2.sect;appliedTarget=r2.applied;
+   }
+   trial.feed.unshift({headline:j.headline,sect:trial.me.sect,policy,at:now});
+   trial.feed=trial.feed.slice(0,50);saveTrial();
+   lastResult={headline:j.headline,story:j.story,reaction:j.reaction,
+    appliedSelf:r1.applied,appliedTarget,targetSect:target?target.sect:null};
+  }
+  draftPolicy="";
+  if(ONLINE)await load();else render();
+  window.scrollTo({top:0,behavior:"smooth"});
+ }catch(e){
+  toast(e.message);
+  btn.dataset.busy="";btn.textContent="🤖 頒布政策，請 AI 裁定";updateCooldown();
+ }
+}
+async function repeal(index){
+ try{
+  if(ONLINE){await api("/api/repeal",{index});await load();}
+  else{const r=repealPolicy(trial.me,index);if(!r)return;
+   trial.me=r.me;saveTrial();render();toast("已廢止「"+r.removed.text+"」");}
+ }catch(e){toast(e.message);}
+}
+function renderStart(){
+ $("main").innerHTML=`
+ <div class="card"><h2>🌟 創立你的宗門</h2>
+  <div class="mut">${ONLINE?"所有玩家在同一個修仙界：你的政策會影響真人宗門，他們的政策也會波及你。沒真人時有 13 家 NPC 宗門陪你玩（會標 NPC，不冒充真人）。"
+   :"🧪 試玩版：其他 13 個宗門是《修仙百科》的 NPC 宗門，不會主動出招；你的政策由真 AI 裁定，存檔存在這支手機。"}</div>
+  <label>掌門名</label><input id="leader" placeholder="例如：歸義真人">
+  <label>宗門名</label><input id="sectName" placeholder="例如：天元劍宗">
+  <label>陣營</label>
+  <select id="faction"><option>正道</option><option>魔道</option><option>中立</option></select>
+  <button class="act" id="createBtn">📜 創立宗門，開始頒布政策</button>
+  <div class="mut">開局：靈石 1000、弟子 50、戰力 100、聲望 0。</div>
+  ${ONLINE?`<hr><label>已有帳號登入</label>
+  <input id="liUser" placeholder="帳號"><input id="liPass" type="password" placeholder="密碼">
+  <button id="loginBtn" style="width:100%">登入</button>`:""}
+ </div>
+ ${ONLINE&&online?.sects?.length?`<div class="card"><h2>🏆 修仙界宗門榜</h2>
+  <div class="mut">真人玩家 ${countSects(online.sects).real} 家 · NPC 宗門 ${countSects(online.sects).npc} 家（沒人時陪你玩，真人來了照樣互相影響）</div>
+  ${online.sects.slice().sort((a,b)=>b.fame-a.fame).map((s,i)=>
+   `<div class="sectRow"><span>${i+1}. <b>${esc(s.sect)}</b>（${esc(s.faction)}，${s.npc?"NPC":"真人"}）聲望 ${s.fame}</span></div>`).join("")}
+ </div>`:""}`;
+ $("createBtn").onclick=async()=>{
+  const leader=$("leader").value.trim(),sect=$("sectName").value.trim(),faction=$("faction").value;
+  if(!leader)return toast("先填掌門名");
+  if(!sect)return toast("先填宗門名");
+  if(ONLINE){
+   try{const d=await api("/api/guest",{leader,sect,faction});
+    localStorage.zongmen_token=d.token;await load();}
+   catch(e){toast(e.message);}
+  }else{
+   trial=makeTrialState(newSect(leader,sect,faction,Date.now()),Date.now());
+   saveTrial();render();
+  }
+ };
+ const lb=$("loginBtn");if(lb)lb.onclick=async()=>{
+  try{const d=await api("/api/login",{username:$("liUser").value,password:$("liPass").value});
+   localStorage.zongmen_token=d.token;await load();}
+  catch(e){toast(e.message);}};
+}
+load();
+</script></body></html>

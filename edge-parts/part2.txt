@@ -1,0 +1,65 @@
+function pub(u:any){
+ return {id:u.username,leader:u.leader,sect:u.sect,faction:u.faction,guest:!!u.guest,npc:!!u.npc,
+  lingshi:u.lingshi,disciples:u.disciples,power:u.power,fame:u.fame,
+  policies:u.policies,createdAt:u.createdAt,shield:!u.npc&&Date.now()-u.createdAt<SHIELD_MS};
+}
+function pubMe(u:any){return {...pub(u),pending:u.pending,lastPolicyAt:u.lastPolicyAt};}
+function send(code:number,obj:any){return new Response(JSON.stringify(obj),{status:code,headers:{...CORS,"Content-Type":"application/json"}})}
+Deno.serve(async(req)=>{
+ if(req.method==="OPTIONS")return new Response(null,{headers:CORS});
+ const url=new URL(req.url);const path=url.pathname.replace(/^.*\/zongmen/,"")||"/api/state";
+ const db=await loadDb();const seeded=seedNPCs(db);let body:any={};
+ if(req.method==="POST"){try{body=await req.json()}catch{}}
+ const token=(req.headers.get("authorization")||"").replace("Bearer ","");
+ const me=token?db.users[db.sessions[await sha256(token)]]:null;
+ async function newSession(u:any){const t=rand(24);db.sessions[await sha256(t)]=u.username;return t}
+ function makeUser(username:string,leader:string,sect:string,faction:string,guest:boolean){
+  const now=Date.now();
+  const u:any={username,leader:String(leader).slice(0,12),sect:String(sect).slice(0,12),
+   faction:["正道","魔道","中立"].includes(faction)?faction:"中立",guest:!!guest,npc:false,
+   lingshi:1000,disciples:50,power:100,fame:0,policies:[],pending:[],
+   createdAt:now,lastPolicyAt:0,lastIncomeAt:now};
+  db.users[username]=u;
+  db.feed.unshift({headline:`🌟 ${u.sect} 創立，掌門 ${u.leader}（${u.faction}）踏入修仙界！`,
+   sect:u.sect,policy:"創立宗門",at:now});
+  db.feed=db.feed.slice(0,100);
+  return u;
+ }
+ function checkSectName(){
+  if(isNPCSectName(body.sect))return "「"+String(body.sect).trim()+"」是 NPC 宗門的名字，不能冒充，請換一個宗門名";
+  return null;
+ }
+ function checkAccount(){
+  const un=String(body.username||"").toLowerCase();
+  if(!/^[a-z0-9_]{3,20}$/.test(un))return {error:"帳號要 3–20 個英文小寫/數字/底線"};
+  if(String(body.password||"").length<6)return {error:"密碼至少 6 碼"};
+  if(db.users[un])return {error:"帳號已被使用"};
+  return {un};
+ }
+ try{
+  if(path==="/api/state"){
+   const gained=me&&!me.npc?applyIncome(me,Date.now()):0;
+   if(seeded||gained>0)await saveDb(db);
+   const all=Object.values(db.users);
+   return send(200,{me:me&&!me.npc?pubMe(me):null,
+    sects:all.map((u:any)=>pub(u)),
+    realPlayers:all.filter((u:any)=>!u.npc).length,
+    npcSects:all.filter((u:any)=>u.npc).length,
+    feed:db.feed.slice(0,50),chat:db.chat.slice(-60)});
+  }
+  if(path==="/api/guest"){
+   if(!body.leader||!body.sect)return send(400,{error:"先填掌門名和宗門名"});
+   const nameErr=checkSectName();if(nameErr)return send(400,{error:nameErr});
+   const u=makeUser("guest_"+rand(4),body.leader,body.sect,body.faction,true);
+   const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
+  }
+  if(path==="/api/register"){
+   if(!body.leader||!body.sect)return send(400,{error:"先填掌門名和宗門名"});
+   const nameErr=checkSectName();if(nameErr)return send(400,{error:nameErr});
+   const c:any=checkAccount();if(c.error)return send(400,{error:c.error});
+   const u=makeUser(c.un,body.leader,body.sect,body.faction,false);
+   u.salt=rand(8);u.pass=await sha256(u.salt+body.password);
+   const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
+  }
+  if(path==="/api/login"){
+   const u=db.users[String(body.username||"").toLowerCase()];

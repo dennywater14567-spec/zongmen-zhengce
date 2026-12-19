@@ -1,0 +1,65 @@
+// 宗門政策：掌門令 後端 — Supabase Edge Function
+// AI 裁定在前端跑（免費 AI 端點），後端負責權威夾限：數值上限、冷卻、政策上限、新手護盾
+const SUPA_URL = Deno.env.get("SUPABASE_URL")!;
+const SUPA_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+const CORS = {"Access-Control-Allow-Origin":"*","Access-Control-Allow-Headers":"Content-Type, Authorization","Access-Control-Allow-Methods":"GET, POST, OPTIONS"};
+async function sha256(s: string){const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(s));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("")}
+const rand=(n:number)=>[...crypto.getRandomValues(new Uint8Array(n))].map(x=>x.toString(16).padStart(2,"0")).join("");
+async function loadDb(){
+ const r=await fetch(`${SUPA_URL}/rest/v1/zongmen_store?id=eq.main&select=data`,{headers:{apikey:SUPA_KEY,Authorization:`Bearer ${SUPA_KEY}`}});
+ const rows=await r.json();const db=rows[0]?.data??{users:{},sessions:{},chat:[],feed:[]};
+ db.users??={};db.sessions??={};db.chat??=[];db.feed??=[];return db;
+}
+async function saveDb(db:any){
+ await fetch(`${SUPA_URL}/rest/v1/zongmen_store`,{method:"POST",
+  headers:{apikey:SUPA_KEY,Authorization:`Bearer ${SUPA_KEY}`,"Content-Type":"application/json",Prefer:"resolution=merge-duplicates"},
+  body:JSON.stringify({id:"main",data:db,updated_at:new Date().toISOString()})});
+}
+// ===== 遊戲數字（與前端 docs/index.html 引擎完全相同）=====
+const CAPS:any={self:{lingshi:[-250,400],disciples:[-10,30],power:[-15,40],fame:[-15,30]},
+ target:{lingshi:[-120,200],disciples:[-8,15],power:[-12,20],fame:[-12,20]}};
+const FLOORS:any={lingshi:0,disciples:5,power:10,fame:-Infinity};
+const KEYS=["lingshi","disciples","power","fame"];
+const MAX_POLICIES=3,COOLDOWN_MS=120000,POLICY_MAX=80,SHIELD_MS=86400000;
+/*NPC-SEED-START*/
+// NPC 宗門保留在線上版（沒真人時世界不空）；明確標記 npc，永不冒充真人、不登入、不聊天、不主動出招
+const NPC_SECTS=[
+ ["玄天宗","正道",8000,800,900,500],["金剛寺","正道",5000,600,800,420],["百花谷","正道",6000,500,650,450],
+ ["御獸宗","正道",4500,550,750,380],["天陣宗","正道",5500,450,700,400],["天蠱宗","魔道",7000,650,850,300],
+ ["血煞門","魔道",4000,500,820,180],["陰魂宗","魔道",4800,520,780,200],["魅影門","魔道",4200,480,720,220],
+ ["屍傀宗","魔道",4600,600,760,150],["神器宗","中立",12000,400,600,350],["仙丹宗","中立",11000,380,550,380],
+ ["文墨書院","中立",8000,450,400,600]];
+function isNPCSectName(name:any){return NPC_SECTS.some((a:any)=>a[0]===String(name||"").trim());}
+function seedNPCs(db:any){ // 冪等：已存在就保留現有數值，絕不重置或重複建立
+ let changed=false;
+ for(const a of NPC_SECTS){const id="npc:"+a[0];const old=db.users[id];
+  if(old){if(!old.npc){old.npc=true;changed=true;}continue;}
+  db.users[id]={username:id,leader:"NPC 掌門",sect:a[0],faction:a[1],guest:false,npc:true,
+   lingshi:a[2],disciples:a[3],power:a[4],fame:a[5],policies:[],pending:[],
+   createdAt:0,lastPolicyAt:0,lastIncomeAt:Date.now()};changed=true;}
+ return changed;
+}
+/*NPC-SEED-END*/
+function clampDelta(d:any,kind:string){
+ const out:any={};
+ for(const k of KEYS){const v=Math.round(+(d&&d[k])||0);
+  out[k]=Math.max(CAPS[kind][k][0],Math.min(CAPS[kind][k][1],v));}
+ return out;
+}
+function applyDelta(u:any,delta:any,shield:boolean){
+ const applied:any={};
+ for(const k of KEYS){
+  let v=delta[k]||0;
+  if(shield&&v<0)v=Math.trunc(v/2); // 新手護盾：負面效果減半
+  const nv=Math.max(FLOORS[k],(u[k]||0)+v);
+  applied[k]=nv-(u[k]||0);u[k]=nv;
+ }
+ return applied;
+}
+function applyIncome(u:any,now:number){
+ if(!u.lastIncomeAt){u.lastIncomeAt=now;return 0;}
+ const elapsed=now-u.lastIncomeAt;if(elapsed<=0)return 0;
+ if(elapsed>=86400000){u.lingshi+=720;u.lastIncomeAt=now;return 720;}
+ const gain=Math.floor(elapsed/3600000*30);
+ u.lingshi+=gain;u.lastIncomeAt+=gain*120000;return gain;
+}
