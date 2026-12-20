@@ -15,7 +15,10 @@ const engine = new Function(m[1] + `
   EXPLORE_COOLDOWN_MS,EXPLORE_CAPS,clampExplore,exploreGate,validateExploreResult,buildExplorePrompt,
   LEVELS,sectLevel,policyLingshiRate,hourlyLingshi,WORLD_EVENTS,taipeiDateStr,dailyEvent,
   eventMatches,eventBoostSelfDelta,ATTACK_COOLDOWN_MS,ALLY_NPC_FAME,attackChance,resolveAttack,
-  attackGate,allyGate};`)();
+  attackGate,allyGate,STAMINA_MAX,HUNT_COST,MATERIALS,EQUIP_ITEMS,equipBonusAt,equipPowerBonus,forgeCost,
+  talentFromDisciples,syncTalent,ensureGrind,staminaState,monsterForWave,playerBattleStats,startHunt,huntMove,
+  retreatHunt,dailyQuests,bumpQuest,questList,claimQuest,claimChest,forgeEquip,recruitDisciples,rewardText,
+  RECRUIT_COST,QUEST_CHEST};`)();
 const E = engine;
 let pass = 0, fail = 0;
 function ok(cond, name) {
@@ -439,6 +442,142 @@ ok(html.includes("今日世界事件") && html.includes("⚔️ 攻打") && html
    && html.includes("距「") && html.includes("hourlyLingshi(m)"),
    "前端有事件橫幅/攻打/結盟/稱號進度/含加成總收益");
 ok(!html.includes("+(m.policies||[]).reduce"), "前端舊總收益公式已移除（無舊數字標籤殘留）");
+
+
+console.log("== 肝度：體力 ==");
+const grindSect = () => ({ lingshi: 4439, disciples: 213, power: 368, fame: 292 });
+const gs = grindSect(); E.ensureGrind(gs, now);
+eq([gs.stamina.v, gs.equip, gs.battle], [100, { sword: 0, armor: 0, arm: 0 }, null], "舊宗門補肝度預設值");
+eq([gs.lingshi, gs.disciples, gs.power], [4439, 213, 368], "補預設值不動既有靈石/弟子/戰力");
+eq(gs.talent.fan + gs.talent.liang + gs.talent.tian, 213, "既有213弟子換算資質總數不變");
+gs.stamina = { v: 50, at: now - 30 * 60000 };
+eq(E.staminaState(gs, now).v, 56, "體力每5分鐘回1點（30分鐘+6）");
+gs.stamina = { v: 99, at: now - 3600000 };
+eq(E.staminaState(gs, now).v, 100, "體力回復上限100");
+gs.stamina = { v: 5, at: now };
+ok(E.startHunt(gs, now, () => 0.5).error.includes("體力不足"), "體力不足討伐被擋並說明");
+eq(gs.stamina.v, 5, "體力不足不扣體力");
+
+console.log("== 肝度：討伐戰鬥 ==");
+const hs = grindSect(); E.ensureGrind(hs, now);
+const rngHalf = () => 0.5;
+const started = E.startHunt(hs, now, rngHalf);
+ok(!started.error && hs.stamina.v === 90, "討伐扣10體力開場");
+ok(E.startHunt(hs, now, rngHalf).error.includes("已經在討伐"), "討伐中不能重複開場");
+ok(E.monsterForWave(5, rngHalf).hp > E.monsterForWave(1, rngHalf).hp, "波次越高妖獸越強");
+let guard = 0, waveWon = false;
+while (hs.battle && hs.battle.wave === 1 && guard++ < 20) {
+  const r = E.huntMove(hs, "sword", rngHalf, now);
+  if (r.waveWon) waveWon = true;
+}
+ok(waveWon && hs.battle.wave === 2, "飛劍斬打贏第1波進第2波");
+ok(hs.battle.loot.lingshi > 0 && hs.battle.loot.materials.xuantie >= 1, "贏波累積靈石與材料");
+const lootBefore = hs.battle.loot.lingshi, lingBefore = hs.lingshi;
+const ret = E.retreatHunt(hs, now);
+eq([ret.waves, hs.lingshi - lingBefore, hs.battle], [1, lootBefore, null], "撤退全額領取累積獎勵");
+ok(E.retreatHunt(hs, now).error, "撤退後重送不能重複領獎");
+ok(E.huntMove(hs, "sword", rngHalf, now).error, "沒有討伐時出招被擋");
+// 護甲格擋回血
+E.startHunt(hs, now, rngHalf); hs.battle.php = 100;
+const armorR = E.huntMove(hs, "armor", rngHalf, now);
+ok(hs.battle.php > 80 && armorR.log.join("").includes("格擋"), "機關護甲格擋並回血");
+E.retreatHunt(hs, now);
+// 戰敗減半
+const ds = grindSect(); E.ensureGrind(ds, now); E.startHunt(ds, now, rngHalf);
+ds.battle.php = 1; ds.battle.monster = { name: "測試妖獸", hp: 9999, maxHp: 9999, atk: 9999 };
+ds.battle.loot.lingshi = 101; ds.battle.wave = 4;
+const lingDs = ds.lingshi;
+const defeat = E.huntMove(ds, "sword", rngHalf, now);
+ok(defeat.defeated && defeat.got.lingshi === 50 && ds.lingshi - lingDs === 50 && ds.battle === null,
+   "戰敗累積獎勵減半結算");
+
+console.log("== 肝度：每日委託 ==");
+const qs = grindSect(); E.ensureGrind(qs, now);
+const qlist = E.questList(qs, now);
+eq(qlist.length, 10, "每日委託恰好10個");
+ok(qlist.some(q => q.id === "huntRun2") && qlist.some(q => q.id === "forge1"), "委託含討伐與鍛造核心任務");
+ok(E.claimQuest(qs, "policy1", now).error.includes("還沒完成"), "未完成委託不能領獎");
+E.bumpQuest(qs, "policy", now);
+const claim1 = E.claimQuest(qs, "policy1", now);
+ok(claim1.got.lingshi === 30, "完成政策委託領30靈石");
+ok(E.claimQuest(qs, "policy1", now).error.includes("已領"), "委託獎勵不能重複領");
+ok(E.claimChest(qs, now).error.includes("10 個"), "未領完10個不能開寶箱");
+for (const q of E.questList(qs, now)) {
+  qs.quests.progress[q.type] = Math.max(qs.quests.progress[q.type] || 0, q.target);
+  if (!qs.quests.claimed.includes(q.id)) E.claimQuest(qs, q.id, now);
+}
+const chest = E.claimChest(qs, now);
+ok(chest.got.lingshi === E.QUEST_CHEST.lingshi, "10個領完開寶箱");
+ok(E.claimChest(qs, now).error.includes("已開"), "寶箱不能重複開");
+E.ensureGrind(qs, now + 86400000);
+eq([qs.quests.claimed.length, qs.quests.chestClaimed], [0, false], "跨日委託刷新、未領失效");
+eq(E.dailyQuests("2026-12-20").length, 10, "指定日期委託10個");
+
+console.log("== 肝度：鍛造與招募 ==");
+const fs2 = grindSect(); E.ensureGrind(fs2, now);
+ok(E.forgeEquip(fs2, "sword", rngHalf, now).error.includes("玄鐵不足"), "材料不足鍛造被擋並說明");
+fs2.materials = { xuantie: 50, lingmu: 50, neidan: 10, xuanjing: 5 };
+const powBefore = fs2.power, lingFs = fs2.lingshi;
+const forged = E.forgeEquip(fs2, "sword", rngHalf, now);
+eq([forged.level, forged.powerGain, fs2.power - powBefore, lingFs - fs2.lingshi],
+   [1, 8, 8, 100], "鍛造飛劍1級扣100靈石、戰力+8");
+const crit = E.forgeEquip(fs2, "armor", () => 0.01, now);
+ok(crit.crit && crit.level === 2, "10%大成功暴擊多升一級");
+eq(E.equipPowerBonus(fs2), E.equipBonusAt(1) + E.equipBonusAt(2), "裝備總加成計算正確");
+fs2.equip.arm = 10;
+ok(E.forgeEquip(fs2, "arm", rngHalf, now).error.includes("滿級"), "滿級裝備不能再鍛造");
+ok(E.forgeCost("sword", 9).lingshi > E.forgeCost("sword", 0).lingshi * 10, "鍛造費用後期明顯變貴");
+const discBefore = fs2.disciples;
+const rec = E.recruitDisciples(fs2, rngHalf, now);
+eq(fs2.disciples - discBefore, 5, "招募一次+5弟子");
+eq(fs2.talent.fan + fs2.talent.liang + fs2.talent.tian, fs2.disciples, "招募後資質總數=弟子總數");
+fs2.lingshi = 10;
+ok(E.recruitDisciples(fs2, rngHalf, now).error.includes("靈石不足"), "靈石不足招募被擋");
+
+console.log("== 肝度：經濟模擬（肝 vs 躺平）==");
+let seed = 987654321;
+const simRng = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+const sim = grindSect(); E.ensureGrind(sim, now);
+const simStartLing = sim.lingshi, simStartPow = sim.power;
+for (let run = 0; run < 10; run++) { // 滿體力10場，血低於30%且已打4波就撤退
+  if (E.startHunt(sim, now, simRng).error) break;
+  let g2 = 0;
+  while (sim.battle && g2++ < 300) {
+    const b = sim.battle;
+    if (b.php < b.maxHp * 0.30 && b.wave >= 5) { E.retreatHunt(sim, now); break; }
+    const move = b.php < b.maxHp * 0.35 ? "armor" : (b.monster.hp <= b.atk * 0.92 ? "puppet" : "sword");
+    E.huntMove(sim, move, simRng, now);
+  }
+  if (sim.battle) E.retreatHunt(sim, now);
+}
+const huntGain = sim.lingshi - simStartLing;
+let questGain = 0;
+for (const q of E.questList(sim, now)) questGain += q.reward.lingshi || 0;
+questGain += E.QUEST_CHEST.lingshi;
+console.log(`    模擬：10場討伐靈石 +${huntGain}、委託+寶箱 ${questGain}、合計 ${huntGain + questGain}（躺平1小時357）`);
+ok(huntGain > 350 && huntGain < 1100, "滿體力討伐收益有感但不碾壓（" + huntGain + "）");
+ok(huntGain + questGain > 357 * 2 && huntGain + questGain < 357 * 4,
+   "肝滿體力+委託約躺平2-4倍（" + (huntGain + questGain) + "）");
+ok(sim.materials.xuantie >= 25, "10場材料夠鍛造前期裝備（玄鐵" + sim.materials.xuantie + "）");
+let forgeCount = 0;
+for (const item of ["sword", "sword", "sword", "armor", "arm", "armor", "arm"]) {
+  if (!E.forgeEquip(sim, item, simRng, now).error) forgeCount++;
+}
+ok(sim.power > 400, "第一天肝完戰力過400、打文墨書院勝率過半（" + simStartPow + "→" + sim.power + "）");
+ok(E.attackChance(sim.power, 400) > 0.5, "肝後打文墨書院勝率>50%");
+
+console.log("== 肝度後端一致性 ==");
+const grindSrc = ts.match(/\/\*GRIND-START\*\/([\s\S]*?)\/\*GRIND-END\*\//);
+const grindHtml = html.match(/\/\*GRIND-START\*\/([\s\S]*?)\/\*GRIND-END\*\//);
+ok(!!grindSrc && !!grindHtml, "前後端都有 GRIND 段");
+eq(grindSrc[1], grindHtml[1], "前後端 GRIND 引擎完全相同");
+for (const s of ["/api/hunt-start", "/api/hunt-move", "/api/hunt-retreat", "/api/quest-claim",
+                 "/api/quest-chest", "/api/forge", "/api/recruit", "bumpQuest(me,\"policy\"",
+                 "bumpQuest(me,\"explore\"", "bumpQuest(me,\"attack\"", "staminaRaw"])
+  ok(ts.includes(s), "後端含 " + s);
+for (const s of ["討伐妖獸（手動戰鬥）", "每日委託", "弟子培養與裝備鍛造", "撤退領獎",
+                 "飛劍斬", "傀儡衝鋒", "機關護甲", "開每日寶箱", "招募弟子"])
+  ok(html.includes(s), "前端有 " + s);
 
 console.log(`\n結果：${pass} 通過，${fail} 失敗`);
 process.exit(fail ? 1 : 0);

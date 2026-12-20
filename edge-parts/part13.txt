@@ -1,0 +1,47 @@
+   const r:any=huntMove(me,String(body.move||""),Math.random,now);
+   if(r.error)return send(400,{error:r.error});
+   if(r.defeated){
+    db.feed.unshift({headline:`🐗 ${me.sect} 討伐妖獸打到第 ${r.waves+1} 波敗退，獎勵減半領取。`,
+     sect:me.sect,policy:"討伐妖獸",at:now});
+    db.feed=db.feed.slice(0,100);
+   }
+   await saveDb(db);return send(200,{me:pubMe(me),result:r});
+  }
+  if(path==="/api/hunt-retreat"){
+   const now=Date.now();
+   const r:any=retreatHunt(me,now);
+   if(r.error)return send(400,{error:r.error});
+   if(r.waves>=5){
+    db.feed.unshift({headline:`🐗 ${me.sect} 討伐妖獸連勝 ${r.waves} 波，全身而退領走獎勵靈石 ${r.got.lingshi}！`,
+     sect:me.sect,policy:"討伐妖獸",at:now});
+    db.feed=db.feed.slice(0,100);
+   }
+   await saveDb(db);return send(200,{me:pubMe(me),result:r});
+  }
+  if(path==="/api/quest-claim"){
+   const now=Date.now();
+   const r:any=claimQuest(me,String(body.id||""),now);
+   if(r.error)return send(400,{error:r.error});
+   await saveDb(db);return send(200,{me:pubMe(me),got:r.got,quest:r.quest});
+  }
+  if(path==="/api/quest-chest"){
+   const now=Date.now();
+   const r:any=claimChest(me,now);
+   if(r.error)return send(400,{error:r.error});
+   await saveDb(db);return send(200,{me:pubMe(me),got:r.got});
+  }
+  if(path==="/api/forge"){
+   const now=Date.now();applyIncome(me,now);
+   const r:any=forgeEquip(me,String(body.item||""),Math.random,now);
+   if(r.error)return send(400,{error:r.error});
+   await saveDb(db);return send(200,{me:pubMe(me),result:r});
+  }
+  if(path==="/api/recruit"){
+   const now=Date.now();applyIncome(me,now);
+   const r:any=recruitDisciples(me,Math.random,now);
+   if(r.error)return send(400,{error:r.error});
+   await saveDb(db);return send(200,{me:pubMe(me),result:r});
+  }
+  return send(404,{error:"unknown"});
+ }catch(e){return send(500,{error:"伺服器錯誤"})}
+});

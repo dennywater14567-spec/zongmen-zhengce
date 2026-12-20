@@ -23,6 +23,9 @@ button:disabled{opacity:.5}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#21262d;border:1px solid var(--acc);
  padding:10px 16px;border-radius:10px;display:none;z-index:9;max-width:92%;text-align:center}
 hr{border-color:var(--line)}
+.bar{height:16px;background:#0d1117;border:1px solid var(--line);border-radius:8px;overflow:hidden;margin:4px 0}
+.bar>div{height:100%;transition:width .3s}
+.moveBtn{flex:1;min-height:64px;font-size:16px;font-weight:700}
 </style></head><body>
 <header><h1>📜 宗門政策：掌門令</h1><div class="mut">你寫政策，AI 裁定後果，波及整個修仙界</div></header>
 <main id="main">載入中…</main><div id="toast"></div>
@@ -48,11 +51,12 @@ const NPC_SECTS=[
 ].map(a=>({id:"npc:"+a[0],sect:a[0],faction:a[1],leader:"NPC 掌門",npc:true,
   lingshi:a[2],disciples:a[3],power:a[4],fame:a[5],policies:[],createdAt:0}));
 function newSect(leader,sect,faction,now){
- return {leader:String(leader||"").slice(0,12),sect:String(sect||"").slice(0,12),
+ const u={leader:String(leader||"").slice(0,12),sect:String(sect||"").slice(0,12),
   faction:["正道","魔道","中立"].includes(faction)?faction:"中立",
   lingshi:START.lingshi,disciples:START.disciples,power:START.power,fame:START.fame,
   policies:[],pending:[],buildings:[],allies:[],allyRequests:[],lastAttackAt:0,
   createdAt:now,lastPolicyAt:0,lastIncomeAt:now,lastExploreAt:0};
+ ensureGrind(u,now);return u;
 }
 function clampDelta(d,kind){
  const caps=CAPS[kind],out={};
@@ -333,6 +337,7 @@ function parseTrial(json){
  s.feed=Array.isArray(s.feed)?s.feed:[];
  s.me.policies=s.me.policies||[];s.me.pending=s.me.pending||[];s.me.buildings=s.me.buildings||[];s.me.lastExploreAt=s.me.lastExploreAt||0;
  s.me.allies=s.me.allies||[];s.me.allyRequests=s.me.allyRequests||[];s.me.lastAttackAt=s.me.lastAttackAt||0;
+ ensureGrind(s.me,s.me.quests?(s.me.quests.checkedAt||Date.now()):(s.me.createdAt||Date.now()));
  return s;
 }
 /*FEATURES-START*/
@@ -434,6 +439,267 @@ function allyGate(me,target){
  return {ok:true,reason:""};
 }
 /*FEATURES-END*/
+/*GRIND-START*/
+// ===== 肝度系統：討伐妖獸 / 每日委託 / 弟子培養與裝備鍛造（前後端同一組數字）=====
+const STAMINA_MAX=100,STAMINA_REGEN_MS=300000,HUNT_COST=10; // 體力上限100、每5分鐘回1、討伐一次扣10
+const MATERIALS={xuantie:{name:"玄鐵",icon:"⛏️"},lingmu:{name:"靈木",icon:"🪵"},
+ neidan:{name:"妖獸內丹",icon:"🔮"},xuanjing:{name:"玄晶",icon:"💠"}};
+const EQUIP_ITEMS={sword:{name:"飛劍",icon:"🗡️"},armor:{name:"護甲",icon:"🛡️"},arm:{name:"機關臂",icon:"🦾"}};
+const EQUIP_MAX_LEVEL=10;
+function equipBonusAt(level){ // 單件裝備該等級的總戰力加成（增量8,10,12,…）
+ let b=0;for(let i=1;i<=level;i++)b+=6+2*i;return b;
+}
+function equipPowerBonus(u){
+ const e=u.equip||{};let b=0;
+ for(const k in EQUIP_ITEMS)b+=equipBonusAt(e[k]||0);
+ return b;
+}
+function forgeCost(item,level){ // level -> level+1 的費用；前期便宜、後期變貴
+ if(level>=EQUIP_MAX_LEVEL)return null;
+ const cost={lingshi:Math.round(100*Math.pow(1.6,level)),
+  xuantie:3+2*level,lingmu:2+level,neidan:level>=3?level-2:0,xuanjing:level>=7?level-6:0};
+ return cost;
+}
+function talentFromDisciples(n){ // 既有弟子換算資質：凡品70% / 良才25% / 天才5%，總數不變
+ const tian=Math.round(n*0.05),liang=Math.round(n*0.25);
+ return {fan:Math.max(0,n-liang-tian),liang,tian};
+}
+function syncTalent(u){ // 弟子總數變動時同步資質分布（增減先動凡品，不讓弟子消失）
+ if(!u.talent)u.talent=talentFromDisciples(u.disciples||0);
+ const total=u.talent.fan+u.talent.liang+u.talent.tian,diff=(u.disciples||0)-total;
+ if(diff>0){const add=talentFromDisciples(diff);
+  u.talent.fan+=add.fan;u.talent.liang+=add.liang;u.talent.tian+=add.tian;}
+ else if(diff<0){let cut=-diff;
+  for(const k of ["fan","liang","tian"]){const c=Math.min(u.talent[k],cut);u.talent[k]-=c;cut-=c;if(!cut)break;}}
+ return u.talent;
+}
+function ensureGrind(u,now){ // 舊宗門補預設值（冪等，不動既有數值）
+ if(!u.stamina)u.stamina={v:STAMINA_MAX,at:now};
+ if(!u.materials)u.materials={xuantie:0,lingmu:0,neidan:0,xuanjing:0};
+ for(const k in MATERIALS)if(u.materials[k]==null)u.materials[k]=0;
+ if(!u.equip)u.equip={sword:0,armor:0,arm:0};
+ for(const k in EQUIP_ITEMS)if(u.equip[k]==null)u.equip[k]=0;
+ syncTalent(u);
+ if(u.battle===undefined)u.battle=null;
+ if(!u.quests||now-(u.quests.checkedAt||0)>=60000){ // 日期檢查每分鐘最多一次
+  const today=taipeiDateStr(now);
+  if(!u.quests||u.quests.date!==today) // 跨日換新委託，未領獎勵失效（畫面明說）
+   u.quests={date:today,progress:{},claimed:[],chestClaimed:false};
+  u.quests.checkedAt=now;
+ }
+ return u;
+}
+function staminaState(u,now){ // 依時間回復（離線也回），回傳目前體力與回復時間
+ ensureGrind(u,now);
+ const s=u.stamina;
+ if(s.v<STAMINA_MAX){
+  const gained=Math.floor((now-s.at)/STAMINA_REGEN_MS);
+  if(gained>0){s.v=Math.min(STAMINA_MAX,s.v+gained);
+   s.at=s.v>=STAMINA_MAX?now:s.at+gained*STAMINA_REGEN_MS;}
+ }else s.at=now;
+ return {v:s.v,max:STAMINA_MAX,
+  nextInSec:s.v>=STAMINA_MAX?0:Math.ceil((STAMINA_REGEN_MS-(now-s.at))/1000),
+  fullInSec:s.v>=STAMINA_MAX?0:Math.ceil(((STAMINA_MAX-s.v)*STAMINA_REGEN_MS-(now-s.at))/1000)};
+}
+function addStamina(u,n,now){const st=staminaState(u,now);
+ u.stamina.v=Math.min(STAMINA_MAX,st.v+n);if(u.stamina.v>=STAMINA_MAX)u.stamina.at=now;
+ return u.stamina.v;}
+const MONSTER_NAMES=["赤眼妖狼","鐵甲野豬","毒霧蜘蛛","山魈","玄水蟒","烈焰獅","石魔","九尾狐妖","雷翼雕","吞天獸"];
+function monsterForWave(wave,rng){
+ const hp=Math.round(100*Math.pow(1.30,wave-1)+wave*12);
+ const atk=Math.round(12*Math.pow(1.18,wave-1)+wave*2);
+ return {name:MONSTER_NAMES[Math.min(MONSTER_NAMES.length-1,
+   Math.floor(rng()*3)+Math.min(7,wave-1))],hp,maxHp:hp,atk};
+}
+function playerBattleStats(u){ // 跟宗門戰力（含裝備加成，已計入 power）掛鉤
+ const p=u.power||100;
+ return {maxHp:Math.round(100+p*0.45),atk:Math.round(16+p*0.11)};
+}
+function emptyLoot(){return {lingshi:0,disciples:0,power:0,
+ materials:{xuantie:0,lingmu:0,neidan:0,xuanjing:0}};}
+function waveLoot(wave,rng){
+ const loot=emptyLoot();
+ loot.lingshi=6+3*wave+Math.floor(rng()*4);
+ loot.materials.xuantie=1+(rng()<0.4?1:0)+(wave>=6?1:0);
+ loot.materials.lingmu=(rng()<0.7?1:0)+(wave>=4&&rng()<0.4?1:0);
+ if(rng()<0.05+wave*0.04)loot.materials.neidan=1;
+ if(wave>=7&&rng()<0.2)loot.materials.xuanjing=1;
+ if(wave%3===0)loot.power=1;
+ if(rng()<0.15)loot.disciples=1;
+ return loot;
+}
+function mergeLoot(a,b){a.lingshi+=b.lingshi;a.disciples+=b.disciples;a.power+=b.power;
+ for(const k in MATERIALS)a.materials[k]+=b.materials[k];return a;}
+function settleLoot(u,loot,mult){ // mult=1 撤退全額、0.5 戰敗減半；回傳實際入帳
+ const got=emptyLoot();
+ got.lingshi=Math.floor(loot.lingshi*mult);u.lingshi+=got.lingshi;
+ got.disciples=Math.floor(loot.disciples*mult);u.disciples+=got.disciples;
+ got.power=Math.floor(loot.power*mult);u.power+=got.power;
+ for(const k in MATERIALS){got.materials[k]=Math.floor(loot.materials[k]*mult);
+  u.materials[k]+=got.materials[k];}
+ syncTalent(u);return got;
+}
+function startHunt(u,now,rng){
+ ensureGrind(u,now);
+ if(u.battle)return {error:"已經在討伐中，先打完或撤退"};
+ const st=staminaState(u,now);
+ if(st.v<HUNT_COST)return {error:"體力不足：討伐需要 "+HUNT_COST+"，你只有 "+st.v+
+  "（每5分鐘回1點，約 "+Math.ceil(st.nextInSec/60)+" 分鐘後回下一點）"};
+ u.stamina.v-=HUNT_COST;
+ const stats=playerBattleStats(u);
+ u.battle={wave:1,php:stats.maxHp,maxHp:stats.maxHp,atk:stats.atk,guard:false,
+  monster:monsterForWave(1,rng),loot:emptyLoot(),startedAt:now,log:[]};
+ bumpQuest(u,"huntRun",now);
+ return {battle:u.battle,stamina:u.stamina.v};
+}
+function huntMove(u,move,rng,now){
+ ensureGrind(u,now);
+ const b=u.battle;if(!b)return {error:"沒有進行中的討伐"};
+ if(!["sword","puppet","armor"].includes(move))return {error:"出招不對"};
+ const m=b.monster,log=[];
+ let dmg=0,healed=0;
+ if(move==="sword")dmg=Math.round(b.atk*(0.85+rng()*0.75));       // 高傷有波動
+ else if(move==="puppet")dmg=Math.round(b.atk*0.92);              // 穩定中傷
+ else{healed=Math.min(b.maxHp-b.php,Math.round(b.maxHp*0.07));    // 格擋+小回血
+  b.php+=healed;b.guard=true;}
+ if(dmg>0){m.hp-=dmg;log.push((move==="sword"?"⚔️ 飛劍斬":"🤖 傀儡衝鋒")+"造成 "+dmg+" 傷害");}
+ if(healed>0||move==="armor")log.push("🛡️ 機關護甲格擋，回復 "+healed+" 血，下一次受傷減半");
+ if(m.hp<=0){ // 贏下這一波
+  const loot=waveLoot(b.wave,rng);mergeLoot(b.loot,loot);
+  log.push("🎉 擊敗第 "+b.wave+" 波"+m.name+"！累積獎勵靈石 "+b.loot.lingshi);
+  bumpQuest(u,"huntWave",now);
+  b.wave+=1;b.guard=false;b.monster=monsterForWave(b.wave,rng);
+  b.log=log.slice(-6);
+  return {battle:b,log,waveWon:true,loot};
+ }
+ let taken=Math.round(m.atk*(0.8+rng()*0.4));
+ if(b.guard){taken=Math.round(taken*0.5);b.guard=false;}
+ b.php-=taken;log.push(m.name+"反擊，你受 "+taken+" 傷害");
+ if(b.php<=0){ // 戰敗：累積獎勵減半結算
+  const got=settleLoot(u,b.loot,0.5);const waves=b.wave-1;
+  u.battle=null;
+  return {battle:null,log,defeated:true,waves,got,
+   message:"戰敗！打到第 "+b.wave+" 波倒下，累積獎勵減半領取。"};
+ }
+ b.log=log.slice(-6);
+ return {battle:b,log};
+}
+function retreatHunt(u,now){
+ ensureGrind(u,now);
+ const b=u.battle;if(!b)return {error:"沒有進行中的討伐"};
+ const got=settleLoot(u,b.loot,1);const waves=b.wave-1;
+ u.battle=null;
+ if(waves>0)bumpQuest(u,"huntRetreat",now);
+ return {battle:null,waves,got,message:"撤退成功，累積獎勵全額領取！"};
+}
+// ===== 每日委託 =====
+const QUEST_CORE=[
+ {id:"policy1",type:"policy",target:1,text:"頒布 1 條政策",reward:{lingshi:30}},
+ {id:"explore1",type:"explore",target:1,text:"秘境探險 1 次",reward:{lingshi:25,xuantie:2}},
+ {id:"huntRun2",type:"huntRun",target:2,text:"討伐妖獸 2 場",reward:{lingshi:30,lingmu:3}},
+ {id:"huntWave6",type:"huntWave",target:6,text:"討伐擊敗妖獸 6 波",reward:{lingshi:40,neidan:1}},
+ {id:"forge1",type:"forge",target:1,text:"鍛造裝備 1 次",reward:{lingshi:35,xuantie:3}},
+ {id:"chat1",type:"chat",target:1,text:"在論道台發言 1 次",reward:{lingshi:20}}];
+const QUEST_EXTRA=[
+ {id:"attack1",type:"attack",target:1,text:"攻打其他宗門 1 次",reward:{lingshi:45}},
+ {id:"build1",type:"build",target:1,text:"建造或升級建築 1 次",reward:{lingshi:35,lingmu:3}},
+ {id:"recruit1",type:"recruit",target:1,text:"招募弟子 1 次",reward:{lingshi:30}},
+ {id:"policy2",type:"policy",target:2,text:"頒布 2 條政策",reward:{lingshi:50}},
+ {id:"huntWave12",type:"huntWave",target:12,text:"討伐擊敗妖獸 12 波",reward:{lingshi:60,xuanjing:1}},
+ {id:"forge2",type:"forge",target:2,text:"鍛造裝備 2 次",reward:{lingshi:55,neidan:1}},
+ {id:"huntRetreat2",type:"huntRetreat",target:2,text:"討伐獲勝後撤退領獎 2 次",reward:{stamina:30}},
+ {id:"ally1",type:"ally",target:1,text:"結盟或回覆結盟申請 1 次",reward:{lingshi:40}}];
+const QUEST_CHEST={lingshi:150,xuantie:6,lingmu:6,neidan:2,stamina:50};
+function dailyQuests(dateStr){ // 核心6 + 依日期輪替4 = 10 個，一天做得完
+ const parts=String(dateStr).split("-").map(Number);
+ const days=Math.floor(Date.UTC(parts[0],parts[1]-1,parts[2])/86400000);
+ const extra=[];for(let i=0;i<4;i++)extra.push(QUEST_EXTRA[((days+i)%QUEST_EXTRA.length+QUEST_EXTRA.length)%QUEST_EXTRA.length]);
+ return [...QUEST_CORE,...extra];
+}
+function bumpQuest(u,type,now){
+ ensureGrind(u,now);
+ u.quests.progress[type]=(u.quests.progress[type]||0)+1;
+}
+function questList(u,now){
+ ensureGrind(u,now);
+ return dailyQuests(u.quests.date).map(q=>({...q,
+  progress:Math.min(q.target,u.quests.progress[q.type]||0),
+  done:(u.quests.progress[q.type]||0)>=q.target,
+  claimed:u.quests.claimed.includes(q.id)}));
+}
+function grantReward(u,reward,now){
+ const got={};
+ for(const k in reward){
+  if(k==="lingshi"){u.lingshi+=reward[k];got.lingshi=reward[k];}
+  else if(k==="stamina"){got.stamina=addStamina(u,reward[k],now);}
+  else if(MATERIALS[k]){u.materials[k]+=reward[k];got[k]=reward[k];}
+ }
+ return got;
+}
+function claimQuest(u,id,now){
+ ensureGrind(u,now);
+ const q=dailyQuests(u.quests.date).find(x=>x.id===id);
+ if(!q)return {error:"找不到這個委託（可能已跨日刷新）"};
+ if(u.quests.claimed.includes(id))return {error:"這個委託獎勵已領過"};
+ if((u.quests.progress[q.type]||0)<q.target)return {error:"委託還沒完成："+q.text};
+ u.quests.claimed.push(id);
+ return {got:grantReward(u,q.reward,now),quest:q};
+}
+function claimChest(u,now){
+ ensureGrind(u,now);
+ const list=questList(u,now);
+ if(list.some(q=>!q.claimed))return {error:"10 個委託獎勵都領完才能開寶箱（已領 "+
+  list.filter(q=>q.claimed).length+"/10）"};
+ if(u.quests.chestClaimed)return {error:"今日寶箱已開過"};
+ u.quests.chestClaimed=true;
+ return {got:grantReward(u,QUEST_CHEST,now)};
+}
+// ===== 鍛造與招募 =====
+function forgeEquip(u,item,rng,now){
+ ensureGrind(u,now);
+ if(!EQUIP_ITEMS[item])return {error:"找不到這件裝備"};
+ const level=u.equip[item];
+ if(level>=EQUIP_MAX_LEVEL)return {error:EQUIP_ITEMS[item].name+"已滿級"};
+ const cost=forgeCost(item,level);
+ if(u.lingshi<cost.lingshi)return {error:"靈石不足：需要 "+cost.lingshi+"，你只有 "+u.lingshi};
+ for(const k in MATERIALS)if(cost[k]>0&&u.materials[k]<cost[k])
+  return {error:MATERIALS[k].name+"不足：需要 "+cost[k]+"，你只有 "+u.materials[k]+"（討伐妖獸會掉）"};
+ u.lingshi-=cost.lingshi;
+ for(const k in MATERIALS)u.materials[k]-=cost[k]||0;
+ const crit=rng()<0.10&&level+2<=EQUIP_MAX_LEVEL; // 10% 大成功多升一級，永不失敗爆裝
+ const newLevel=level+(crit?2:1);
+ const powerGain=equipBonusAt(newLevel)-equipBonusAt(level);
+ u.equip[item]=newLevel;u.power+=powerGain;
+ bumpQuest(u,"forge",now);
+ return {item,level:newLevel,crit,powerGain,cost};
+}
+const RECRUIT_COST=150,RECRUIT_COUNT=5;
+function recruitDisciples(u,rng,now){
+ ensureGrind(u,now);
+ if(u.lingshi<RECRUIT_COST)return {error:"靈石不足：招募需要 "+RECRUIT_COST+"，你只有 "+u.lingshi};
+ u.lingshi-=RECRUIT_COST;
+ const got={fan:0,liang:0,tian:0};
+ for(let i=0;i<RECRUIT_COUNT;i++){
+  const r=rng();
+  if(r<0.05)got.tian++;else if(r<0.30)got.liang++;else got.fan++;
+ }
+ u.disciples+=RECRUIT_COUNT;
+ u.talent.fan+=got.fan;u.talent.liang+=got.liang;u.talent.tian+=got.tian;
+ const powerGain=got.liang*1+got.tian*4; // 良才+1戰力、天才+4戰力
+ u.power+=powerGain;
+ bumpQuest(u,"recruit",now);
+ return {got,powerGain,cost:RECRUIT_COST};
+}
+function rewardText(r){
+ const parts=[];
+ for(const k in r||{}){
+  if(k==="lingshi")parts.push("💎靈石 +"+r[k]);
+  else if(k==="stamina")parts.push("⚡體力 +"+r[k]);
+  else if(MATERIALS[k])parts.push(MATERIALS[k].icon+MATERIALS[k].name+" +"+r[k]);
+ }
+ return parts.join("、");
+}
+/*GRIND-END*/
 /*ENGINE-END*/
 
 // ===== 前端 =====
@@ -445,7 +711,7 @@ let trial=null;        // 試玩版狀態
 let online=null;       // 線上版 {me,sects,feed,chat}
 let lastResult=null;   // 最近一次裁定結果（顯示用）
 let lastExplore=null;  // 最近一次秘境探險結果
-let lastBattle=null;   // 最近一次攻打結果
+let lastBattle=null;let lastHunt=null;   // 最近一次攻打結果
 let draftPolicy="",draftTarget="",draftChat=""; // 輸入草稿，重繪不遺失
 function toast(m){const t=$("toast");t.textContent=m;t.style.display="block";setTimeout(()=>t.style.display="none",4000);}
 function fmtTime(at){return new Date(at).toLocaleString("zh-TW",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});}
@@ -511,6 +777,89 @@ function allyNames(m){
  const names=ids.map(id=>{const s=allSects().find(x=>(ONLINE?x.id:x.id)===id);return s?s.sect:id;});
  return `<div class="mut">🤝 盟友：${names.map(esc).join("、")}（盟友互不攻打）</div>`;
 }
+
+function staminaOf(m){
+ if(ONLINE)return m.stamina||{v:0,max:STAMINA_MAX,nextInSec:0,fullInSec:0};
+ return staminaState(m,Date.now());
+}
+function materialsText(m){
+ const mat=m.materials||{};
+ return Object.entries(MATERIALS).map(([k,v])=>v.icon+v.name+" "+(mat[k]||0)).join("　");
+}
+function lootText(loot){
+ if(!loot)return "";
+ const parts=["💎靈石 "+loot.lingshi];
+ if(loot.disciples)parts.push("👥弟子 +"+loot.disciples);
+ if(loot.power)parts.push("⚔️戰力 +"+loot.power);
+ for(const k in MATERIALS)if(loot.materials&&loot.materials[k])
+  parts.push(MATERIALS[k].icon+MATERIALS[k].name+" +"+loot.materials[k]);
+ return parts.join("　");
+}
+function huntHtml(m){
+ const st=staminaOf(m),b=m.battle;
+ let inner=`<div class="mut">⚡ 體力 <span id="staminaText">${st.v}/${st.max}</span>（每5分鐘回1點，討伐一次扣 ${HUNT_COST} 點）</div>
+ <div class="bar"><div style="width:${st.v}%;background:var(--acc)"></div></div>
+ <div class="mut">材料庫存：${materialsText(m)}</div>`;
+ if(b){
+  const mpct=Math.max(0,Math.round(b.monster.hp/b.monster.maxHp*100));
+  const ppct=Math.max(0,Math.round(b.php/b.maxHp*100));
+  inner+=`<div style="margin-top:10px"><b>第 ${b.wave} 波：${esc(b.monster.name)}</b>
+   <span class="mut">攻擊 ${b.monster.atk}</span>
+   <div class="mut">妖獸血量 ${b.monster.hp}/${b.monster.maxHp}</div>
+   <div class="bar"><div style="width:${mpct}%;background:var(--bad)"></div></div>
+   <div class="mut">你的血量 ${b.php}/${b.maxHp}${b.guard?"（護甲格擋中，下次受傷減半）":""}</div>
+   <div class="bar"><div style="width:${ppct}%;background:var(--good)"></div></div>
+   <div class="mut">累積獎勵：${lootText(b.loot)}（撤退全額領、戰敗減半）</div>
+   ${(b.log||[]).map(l=>`<div class="mut">${esc(l)}</div>`).join("")}
+   <div class="row" style="margin-top:8px">
+    <button class="moveBtn" data-move="sword">⚔️ 飛劍斬<br><span class="mut">高傷有波動</span></button>
+    <button class="moveBtn" data-move="puppet">🤖 傀儡衝鋒<br><span class="mut">穩定中傷</span></button>
+    <button class="moveBtn" data-move="armor">🛡️ 機關護甲<br><span class="mut">格擋+回血</span></button>
+   </div>
+   <button id="retreatBtn" style="width:100%;margin-top:8px">🏃 撤退領獎（累積獎勵全額）</button></div>`;
+ }else{
+  inner+=`<div class="mut">手動出招打妖獸，連勝波次越打越強、獎勵越積越多，隨時撤退全額領，貪心戰敗獎勵減半。掉靈石和鍛造材料。</div>
+   <button class="act" id="huntBtn" ${st.v<HUNT_COST?"disabled":""}>🐗 討伐妖獸（扣 ${HUNT_COST} 體力）</button>
+   ${st.v<HUNT_COST?`<div class="mut">體力不足，還差 ${HUNT_COST-st.v} 點，約 ${Math.ceil(st.nextInSec/60)} 分鐘後回下一點</div>`:""}
+   ${lastHunt?`<div class="mut" style="margin-top:8px">${esc(lastHunt.message||"")} 本場打贏 ${lastHunt.waves} 波，領到：${lootText(lastHunt.got)}</div>`:""}`;
+ }
+ return `<div class="card"><h2>🐗 討伐妖獸（手動戰鬥）</h2>${inner}</div>`;
+}
+function questHtml(m){
+ const list=ONLINE?(m.quests||[]):questList(m,Date.now());
+ const claimed=list.filter(q=>q.claimed).length;
+ const chestDone=ONLINE?m.chestClaimed:(m.quests&&m.quests.chestClaimed);
+ return `<div class="card"><h2>📋 每日委託（${claimed}/10）</h2>
+  <div class="mut">每天台北時間刷新，進度自動計算；未領獎勵跨日失效，記得當天領完。10 個都領完開寶箱。</div>
+  ${list.map(q=>`<div class="sectRow"><span>${q.claimed?"✅":q.done?"🎁":"⬜"} ${esc(q.text)}
+    <span class="mut">${q.progress}/${q.target} · 獎勵 ${esc(rewardText(q.reward))}</span></span>
+    ${q.claimed?'<button disabled>已領</button>'
+      :`<button data-quest="${esc(q.id)}" ${q.done?"":"disabled"}>領獎</button>`}</div>`).join("")}
+  <button class="act" id="chestBtn" ${claimed>=10&&!chestDone?"":"disabled"}>
+   🎁 開每日寶箱（${esc(rewardText(QUEST_CHEST))}）${chestDone?"— 今日已開":""}</button></div>`;
+}
+function forgeHtml(m){
+ const t=m.talent||talentFromDisciples(m.disciples);
+ const rows=Object.entries(EQUIP_ITEMS).map(([k,v])=>{
+  const lv=(m.equip||{})[k]||0,cost=forgeCost(k,lv);
+  const costText=cost?("💎"+cost.lingshi+Object.entries(MATERIALS)
+    .filter(([mk])=>cost[mk]>0).map(([mk,mv])=>" "+mv.icon+cost[mk]).join("")):"";
+  const afford=cost&&m.lingshi>=cost.lingshi&&Object.keys(MATERIALS)
+    .every(mk=>!cost[mk]||(m.materials||{})[mk]>=cost[mk]);
+  return `<div class="sectRow"><span><b>${v.icon} ${v.name}</b> ${lv} 級
+   <span class="mut">戰力 +${equipBonusAt(lv)}${cost?" → 升一級 +"+(equipBonusAt(lv+1)-equipBonusAt(lv)):"（滿級）"}</span><br>
+   <span class="mut">${cost?"費用 "+costText:""}</span></span>
+   ${cost?`<button data-forge="${k}" ${afford?"":"disabled"}>鍛造升級</button>`
+         :'<button disabled>滿級</button>'}</div>`;}).join("");
+ return `<div class="card"><h2>🔨 弟子培養與裝備鍛造</h2>
+  <div class="mut">弟子資質：凡品 ${t.fan} · 良才 ${t.liang} · 天才 ${t.tian}（招募時隨機，良才 +1 戰力、天才 +4 戰力）</div>
+  <div class="mut">裝備總加成：⚔️戰力 +${equipPowerBonus(m)}（已計入上方戰力）· 材料：${materialsText(m)}</div>
+  ${rows}
+  <div class="mut">鍛造永不失敗，10% 大成功多升一級。材料靠討伐妖獸和秘境探險掉。</div>
+  <button class="act" id="recruitBtn" ${m.lingshi<RECRUIT_COST?"disabled":""}>
+   👥 招募弟子 ×${RECRUIT_COUNT}（💎${RECRUIT_COST}）</button></div>`;
+}
+
 function render(){
  const m=me();
  if(!m)return renderStart();
@@ -594,8 +943,12 @@ function render(){
   <div class="mut"><span id="exploreCdText"></span></div>
   ${lastExplore?`<div class="headline">${esc(lastExplore.headline)}</div>
    <div class="story">${esc(lastExplore.story)}</div>
-   ${deltaHtml("探險收穫",lastExplore.applied)}`:""}
+   ${deltaHtml("探險收穫",lastExplore.applied)}
+   ${lastExplore.drops?`<div class="mut">材料掉落：${Object.entries(MATERIALS).filter(([k])=>lastExplore.drops[k]).map(([k,v])=>v.icon+v.name+" +"+lastExplore.drops[k]).join("　")||"無"}</div>`:""}`:""}
  </div>
+ ${huntHtml(m)}
+ ${questHtml(m)}
+ ${forgeHtml(m)}
  ${lastBattle?`<div class="card"><h2>⚔️ 戰報</h2>
   <div class="headline">${esc(lastBattle.headline)}</div>
   <div class="mut">勝率約 ${lastBattle.chancePct}%${lastBattle.win?" · 搶得靈石 +"+lastBattle.loot+"、聲望 +5":" · 折損弟子 "+lastBattle.disciplesLost+"、聲望 -3"}。下次攻打要等 4 小時冷卻。</div></div>`:""}
@@ -655,6 +1008,13 @@ function bindGame(){
  const gb=$("genBuildingsBtn");if(gb)gb.onclick=()=>genBuildings(false);
  const rg=$("regenBtn");if(rg)rg.onclick=()=>genBuildings(true);
  const eb=$("exploreBtn");if(eb)eb.onclick=explore;
+ const hb=$("huntBtn");if(hb)hb.onclick=huntStart;
+ document.querySelectorAll("[data-move]").forEach(b=>b.onclick=()=>huntMoveUI(b.dataset.move,b));
+ const rt=$("retreatBtn");if(rt)rt.onclick=huntRetreatUI;
+ document.querySelectorAll("[data-quest]").forEach(b=>b.onclick=()=>claimQuestUI(b.dataset.quest));
+ const ch=$("chestBtn");if(ch)ch.onclick=claimChestUI;
+ document.querySelectorAll("[data-forge]").forEach(b=>b.onclick=()=>forgeUI(b.dataset.forge,b));
+ const rc=$("recruitBtn");if(rc)rc.onclick=recruitUI;
  const rb=$("resetBtn");if(rb)rb.onclick=()=>{
   if(confirm("確定重置試玩存檔？宗門和政策都會消失。")){
    localStorage.removeItem("zongmen_trial_v1");trial=null;lastResult=null;draftPolicy="";render();}};
@@ -687,6 +1047,11 @@ function updateCooldown(){
    ?"⚔️ 攻打冷卻中，還剩 "+Math.floor(wait/3600000)+" 小時 "+Math.ceil(wait%3600000/60000)+" 分鐘"
    :"⚔️ 可以攻打宗門榜上的宗門（冷卻 4 小時）";
  }
+ const stEl=$("staminaText");
+ if(stEl){const st=staminaOf(m);
+  stEl.textContent=st.v+"/"+st.max+(st.v<st.max?
+   "（約 "+Math.ceil(st.nextInSec/60)+" 分鐘回下一點，"+Math.floor(st.fullInSec/3600)+" 小時 "+
+   Math.ceil(st.fullInSec%3600/60)+" 分回滿）":"（已回滿）");}
  const ecd=$("exploreCdText"),ebtn=$("exploreBtn");
  if(ecd&&ebtn){
   const eg=exploreGate(m,Date.now());
@@ -730,6 +1095,7 @@ async function issuePolicy(){
     const r2=applyToSect(trial.npcs[idx],targetDelta,false);
     trial.npcs[idx]=r2.sect;appliedTarget=r2.applied;
    }
+   bumpQuest(trial.me,"policy",now);
    trial.feed.unshift({headline:j.headline,sect:trial.me.sect,policy,at:now});
    trial.feed=trial.feed.slice(0,50);saveTrial();
    lastResult={headline:j.headline,story:j.story,reaction:j.reaction,yield:policyYield(boosted.delta,buildingEffects(trial.me).policyYieldPct),
@@ -764,7 +1130,7 @@ async function attack(targetId,btn){
    const inc=applyIncome(trial.me,now);trial.me=inc.sect;
    const idx=trial.npcs.findIndex(s=>s.id===targetId);
    const res=resolveAttack(trial.me,trial.npcs[idx],Math.random());
-   trial.me.lastAttackAt=now;
+   trial.me.lastAttackAt=now;bumpQuest(trial.me,"attack",now);
    if(res.win){trial.npcs[idx].lingshi-=res.loot;trial.me.lingshi+=res.loot;}
    else trial.me.disciples-=res.disciplesLost;
    trial.me.fame+=res.attFame;trial.npcs[idx].fame+=res.defFame;
@@ -794,7 +1160,7 @@ async function ally(targetId,btn){
    const d=await api("/api/ally",{targetId});
    toast(d.message);await load();
   }else{
-   trial.me.allies=trial.me.allies||[];
+   trial.me.allies=trial.me.allies||[];bumpQuest(trial.me,"ally",Date.now());
    if(!trial.me.allies.includes(targetId))trial.me.allies.push(targetId);
    trial.feed.unshift({headline:"🤝 "+trial.me.sect+" 與 "+target.sect+"（NPC）結為盟友，互不攻打！",
     sect:trial.me.sect,policy:"結盟",at:Date.now()});
@@ -840,7 +1206,7 @@ async function build(index){
   else{
    const r=tryBuild(trial.me,index,Date.now());
    if(r.error)return toast(r.error);
-   trial.me=r.sect;saveTrial();render();
+   trial.me=r.sect;bumpQuest(trial.me,"build",Date.now());saveTrial();render();
    toast("「"+r.building.name+"」"+(r.building.level>1?"升到 "+r.building.level+" 級":"建造完成")+"！");
   }
  }catch(e){toast(e.message);}
@@ -856,13 +1222,17 @@ async function explore(){
   if(ONLINE){
    const d=await api("/api/explore",{headline:String(j.headline).slice(0,80),
     story:String(j.story).slice(0,600),self:delta});
-   lastExplore={headline:j.headline,story:j.story,applied:d.applied};
+   lastExplore={headline:j.headline,story:j.story,applied:d.applied,drops:d.drops};
    await load();
   }else{
    const now=Date.now();
    const inc=applyIncome(trial.me,now);trial.me=inc.sect;
    const r=applyToSect(trial.me,delta,false);
-   trial.me={...r.sect,lastExploreAt:now};
+   trial.me={...r.sect,lastExploreAt:now};ensureGrind(trial.me,now);
+   const drops={xuantie:1+Math.floor(Math.random()*2),lingmu:Math.floor(Math.random()*2),
+    neidan:Math.random()<0.3?1:0,xuanjing:Math.random()<0.08?1:0};
+   for(const k in drops)trial.me.materials[k]+=drops[k];
+   bumpQuest(trial.me,"explore",now);
    trial.feed.unshift({headline:j.headline,sect:trial.me.sect,policy:"秘境探險",at:now});
    trial.feed=trial.feed.slice(0,50);saveTrial();
    lastExplore={headline:j.headline,story:j.story,applied:r.applied};
@@ -873,6 +1243,77 @@ async function explore(){
   btn.dataset.busy="";btn.textContent="🗺️ 派弟子探秘境";updateCooldown();
  }
 }
+
+async function huntStart(){
+ try{
+  if(ONLINE){const d=await api("/api/hunt-start",{});online.me=d.me;render();}
+  else{const r=startHunt(trial.me,Date.now(),Math.random);
+   if(r.error)return toast(r.error);saveTrial();render();}
+  lastHunt=null;
+ }catch(e){toast(e.message);}
+}
+async function huntMoveUI(move,btn){
+ if(btn){btn.disabled=true;}
+ try{
+  if(ONLINE){const d=await api("/api/hunt-move",{move});online.me=d.me;
+   if(d.result.defeated)lastHunt=d.result;render();
+   if(d.result.defeated)toast(d.result.message);}
+  else{const r=huntMove(trial.me,move,Math.random,Date.now());
+   if(r.error)return toast(r.error);
+   if(r.defeated)lastHunt=r;saveTrial();render();
+   if(r.defeated)toast(r.message);}
+ }catch(e){toast(e.message);render();}
+}
+async function huntRetreatUI(){
+ try{
+  if(ONLINE){const d=await api("/api/hunt-retreat",{});online.me=d.me;lastHunt=d.result;render();}
+  else{const r=retreatHunt(trial.me,Date.now());
+   if(r.error)return toast(r.error);lastHunt=r;saveTrial();render();}
+  toast(lastHunt.message+" 打贏 "+lastHunt.waves+" 波");
+ }catch(e){toast(e.message);}
+}
+async function claimQuestUI(id){
+ try{
+  if(ONLINE){const d=await api("/api/quest-claim",{id});online.me=d.me;render();
+   toast("委託獎勵："+rewardText(d.got));}
+  else{const r=claimQuest(trial.me,id,Date.now());
+   if(r.error)return toast(r.error);saveTrial();render();
+   toast("委託獎勵："+rewardText(r.got));}
+ }catch(e){toast(e.message);}
+}
+async function claimChestUI(){
+ try{
+  if(ONLINE){const d=await api("/api/quest-chest",{});online.me=d.me;render();
+   toast("🎁 寶箱開啟："+rewardText(d.got));}
+  else{const r=claimChest(trial.me,Date.now());
+   if(r.error)return toast(r.error);saveTrial();render();
+   toast("🎁 寶箱開啟："+rewardText(r.got));}
+ }catch(e){toast(e.message);}
+}
+async function forgeUI(item,btn){
+ if(btn)btn.disabled=true;
+ try{
+  if(ONLINE){const d=await api("/api/forge",{item});online.me=d.me;render();
+   toast(EQUIP_ITEMS[item].name+"升到 "+d.result.level+" 級，戰力 +"+d.result.powerGain+(d.result.crit?"（大成功暴擊！）":""));}
+  else{const inc=applyIncome(trial.me,Date.now());trial.me=inc.sect;
+   const r=forgeEquip(trial.me,item,Math.random,Date.now());
+   if(r.error){render();return toast(r.error);}
+   saveTrial();render();
+   toast(EQUIP_ITEMS[item].name+"升到 "+r.level+" 級，戰力 +"+r.powerGain+(r.crit?"（大成功暴擊！）":""));}
+ }catch(e){toast(e.message);render();}
+}
+async function recruitUI(){
+ try{
+  if(ONLINE){const d=await api("/api/recruit",{});online.me=d.me;render();
+   toast("招募完成：凡品 "+d.result.got.fan+"、良才 "+d.result.got.liang+"、天才 "+d.result.got.tian+"，戰力 +"+d.result.powerGain);}
+  else{const inc=applyIncome(trial.me,Date.now());trial.me=inc.sect;
+   const r=recruitDisciples(trial.me,Math.random,Date.now());
+   if(r.error){render();return toast(r.error);}
+   saveTrial();render();
+   toast("招募完成：凡品 "+r.got.fan+"、良才 "+r.got.liang+"、天才 "+r.got.tian+"，戰力 +"+r.powerGain);}
+ }catch(e){toast(e.message);}
+}
+
 async function repeal(index){
  try{
   if(ONLINE){await api("/api/repeal",{index});await load();}

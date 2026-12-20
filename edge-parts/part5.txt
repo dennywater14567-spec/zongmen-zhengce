@@ -1,68 +1,68 @@
-function pubMe(u:any){return {...pub(u),pending:u.pending,lastPolicyAt:u.lastPolicyAt,buildings:u.buildings||[],lastExploreAt:u.lastExploreAt||0,
- level:sectLevel(u.fame),allyRequests:u.allyRequests||[],lastAttackAt:u.lastAttackAt||0};}
-function send(code:number,obj:any){return new Response(JSON.stringify(obj),{status:code,headers:{...CORS,"Content-Type":"application/json"}})}
-Deno.serve(async(req)=>{
- if(req.method==="OPTIONS")return new Response(null,{headers:CORS});
- const url=new URL(req.url);const path=url.pathname.replace(/^.*\/zongmen/,"")||"/api/state";
- const db=await loadDb();const seeded=seedNPCs(db);let body:any={};
- if(req.method==="POST"){try{body=await req.json()}catch{}}
- const token=(req.headers.get("authorization")||"").replace("Bearer ","");
- const me=token?db.users[db.sessions[await sha256(token)]]:null;
- async function newSession(u:any){const t=rand(24);db.sessions[await sha256(t)]=u.username;return t}
- function makeUser(username:string,leader:string,sect:string,faction:string,guest:boolean){
-  const now=Date.now();
-  const u:any={username,leader:String(leader).slice(0,12),sect:String(sect).slice(0,12),
-   faction:["正道","魔道","中立"].includes(faction)?faction:"中立",guest:!!guest,npc:false,
-   lingshi:1000,disciples:50,power:100,fame:0,policies:[],pending:[],
-   buildings:[],allies:[],allyRequests:[],lastAttackAt:0,
-   createdAt:now,lastPolicyAt:0,lastIncomeAt:now,lastExploreAt:0};
-  db.users[username]=u;
-  db.feed.unshift({headline:`🌟 ${u.sect} 創立，掌門 ${u.leader}（${u.faction}）踏入修仙界！`,
-   sect:u.sect,policy:"創立宗門",at:now});
-  db.feed=db.feed.slice(0,100);
-  return u;
+ let b=0;for(let i=1;i<=level;i++)b+=6+2*i;return b;
+}
+function equipPowerBonus(u){
+ const e=u.equip||{};let b=0;
+ for(const k in EQUIP_ITEMS)b+=equipBonusAt(e[k]||0);
+ return b;
+}
+function forgeCost(item,level){ // level -> level+1 的費用；前期便宜、後期變貴
+ if(level>=EQUIP_MAX_LEVEL)return null;
+ const cost={lingshi:Math.round(100*Math.pow(1.6,level)),
+  xuantie:3+2*level,lingmu:2+level,neidan:level>=3?level-2:0,xuanjing:level>=7?level-6:0};
+ return cost;
+}
+function talentFromDisciples(n){ // 既有弟子換算資質：凡品70% / 良才25% / 天才5%，總數不變
+ const tian=Math.round(n*0.05),liang=Math.round(n*0.25);
+ return {fan:Math.max(0,n-liang-tian),liang,tian};
+}
+function syncTalent(u){ // 弟子總數變動時同步資質分布（增減先動凡品，不讓弟子消失）
+ if(!u.talent)u.talent=talentFromDisciples(u.disciples||0);
+ const total=u.talent.fan+u.talent.liang+u.talent.tian,diff=(u.disciples||0)-total;
+ if(diff>0){const add=talentFromDisciples(diff);
+  u.talent.fan+=add.fan;u.talent.liang+=add.liang;u.talent.tian+=add.tian;}
+ else if(diff<0){let cut=-diff;
+  for(const k of ["fan","liang","tian"]){const c=Math.min(u.talent[k],cut);u.talent[k]-=c;cut-=c;if(!cut)break;}}
+ return u.talent;
+}
+function ensureGrind(u,now){ // 舊宗門補預設值（冪等，不動既有數值）
+ if(!u.stamina)u.stamina={v:STAMINA_MAX,at:now};
+ if(!u.materials)u.materials={xuantie:0,lingmu:0,neidan:0,xuanjing:0};
+ for(const k in MATERIALS)if(u.materials[k]==null)u.materials[k]=0;
+ if(!u.equip)u.equip={sword:0,armor:0,arm:0};
+ for(const k in EQUIP_ITEMS)if(u.equip[k]==null)u.equip[k]=0;
+ syncTalent(u);
+ if(u.battle===undefined)u.battle=null;
+ if(!u.quests||now-(u.quests.checkedAt||0)>=60000){ // 日期檢查每分鐘最多一次
+  const today=taipeiDateStr(now);
+  if(!u.quests||u.quests.date!==today) // 跨日換新委託，未領獎勵失效（畫面明說）
+   u.quests={date:today,progress:{},claimed:[],chestClaimed:false};
+  u.quests.checkedAt=now;
  }
- function checkSectName(){
-  if(isNPCSectName(body.sect))return "「"+String(body.sect).trim()+"」是 NPC 宗門的名字，不能冒充，請換一個宗門名";
-  return null;
- }
- function checkAccount(){
-  const un=String(body.username||"").toLowerCase();
-  if(!/^[a-z0-9_]{3,20}$/.test(un))return {error:"帳號要 3–20 個英文小寫/數字/底線"};
-  if(String(body.password||"").length<6)return {error:"密碼至少 6 碼"};
-  if(db.users[un])return {error:"帳號已被使用"};
-  return {un};
- }
- try{
-  if(path==="/api/state"){
-   const gained=me&&!me.npc?applyIncome(me,Date.now()):0;
-   if(seeded||gained>0||(me&&!me.npc&&((me.policies||[]).length||(me.buildings||[]).length)))await saveDb(db);
-   const all=Object.values(db.users);
-   return send(200,{me:me&&!me.npc?pubMe(me):null,
-    sects:all.map((u:any)=>pub(u)),
-    realPlayers:all.filter((u:any)=>!u.npc).length,
-    npcSects:all.filter((u:any)=>u.npc).length,
-    feed:db.feed.slice(0,50),chat:db.chat.slice(-60),event:dailyEvent(Date.now())});
-  }
-  if(path==="/api/guest"){
-   if(!body.leader||!body.sect)return send(400,{error:"先填掌門名和宗門名"});
-   const nameErr=checkSectName();if(nameErr)return send(400,{error:nameErr});
-   const u=makeUser("guest_"+rand(4),body.leader,body.sect,body.faction,true);
-   const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
-  }
-  if(path==="/api/register"){
-   if(!body.leader||!body.sect)return send(400,{error:"先填掌門名和宗門名"});
-   const nameErr=checkSectName();if(nameErr)return send(400,{error:nameErr});
-   const c:any=checkAccount();if(c.error)return send(400,{error:c.error});
-   const u=makeUser(c.un,body.leader,body.sect,body.faction,false);
-   u.salt=rand(8);u.pass=await sha256(u.salt+body.password);
-   const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
-  }
-  if(path==="/api/login"){
-   const u=db.users[String(body.username||"").toLowerCase()];
-   if(!u||!u.pass||(await sha256(u.salt+String(body.password||"")))!==u.pass)
-    return send(401,{error:"帳號或密碼錯誤"});
-   applyIncome(u,Date.now());
-   const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
-  }
-  if(!me||me.npc)return send(401,{error:"先創立宗門"});
+ return u;
+}
+function staminaState(u,now){ // 依時間回復（離線也回），回傳目前體力與回復時間
+ ensureGrind(u,now);
+ const s=u.stamina;
+ if(s.v<STAMINA_MAX){
+  const gained=Math.floor((now-s.at)/STAMINA_REGEN_MS);
+  if(gained>0){s.v=Math.min(STAMINA_MAX,s.v+gained);
+   s.at=s.v>=STAMINA_MAX?now:s.at+gained*STAMINA_REGEN_MS;}
+ }else s.at=now;
+ return {v:s.v,max:STAMINA_MAX,
+  nextInSec:s.v>=STAMINA_MAX?0:Math.ceil((STAMINA_REGEN_MS-(now-s.at))/1000),
+  fullInSec:s.v>=STAMINA_MAX?0:Math.ceil(((STAMINA_MAX-s.v)*STAMINA_REGEN_MS-(now-s.at))/1000)};
+}
+function addStamina(u,n,now){const st=staminaState(u,now);
+ u.stamina.v=Math.min(STAMINA_MAX,st.v+n);if(u.stamina.v>=STAMINA_MAX)u.stamina.at=now;
+ return u.stamina.v;}
+const MONSTER_NAMES=["赤眼妖狼","鐵甲野豬","毒霧蜘蛛","山魈","玄水蟒","烈焰獅","石魔","九尾狐妖","雷翼雕","吞天獸"];
+function monsterForWave(wave,rng){
+ const hp=Math.round(100*Math.pow(1.30,wave-1)+wave*12);
+ const atk=Math.round(12*Math.pow(1.18,wave-1)+wave*2);
+ return {name:MONSTER_NAMES[Math.min(MONSTER_NAMES.length-1,
+   Math.floor(rng()*3)+Math.min(7,wave-1))],hp,maxHp:hp,atk};
+}
+function playerBattleStats(u){ // 跟宗門戰力（含裝備加成，已計入 power）掛鉤
+ const p=u.power||100;
+ return {maxHp:Math.round(100+p*0.45),atk:Math.round(16+p*0.11)};
+}

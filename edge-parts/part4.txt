@@ -58,11 +58,11 @@ function allyGate(me:any,target:any){
  return {ok:true,reason:""};
 }
 /*FEATURES-END*/
-
-function pub(u:any){
- return {id:u.username,leader:u.leader,sect:u.sect,faction:u.faction,guest:!!u.guest,npc:!!u.npc,
-  lingshi:u.lingshi,disciples:u.disciples,power:u.power,fame:u.fame,
-  policies:u.policies,createdAt:u.createdAt,shield:!u.npc&&Date.now()-u.createdAt<SHIELD_MS,
-  title:sectLevel(u.fame).title,levelBonusPct:sectLevel(u.fame).bonusPct,
-  allies:u.allies||[],allyRequestsFrom:(u.allyRequests||[]).map((r:any)=>r.fromId)};
-}
+/*GRIND-START*/
+// ===== 肝度系統：討伐妖獸 / 每日委託 / 弟子培養與裝備鍛造（前後端同一組數字）=====
+const STAMINA_MAX=100,STAMINA_REGEN_MS=300000,HUNT_COST=10; // 體力上限100、每5分鐘回1、討伐一次扣10
+const MATERIALS={xuantie:{name:"玄鐵",icon:"⛏️"},lingmu:{name:"靈木",icon:"🪵"},
+ neidan:{name:"妖獸內丹",icon:"🔮"},xuanjing:{name:"玄晶",icon:"💠"}};
+const EQUIP_ITEMS={sword:{name:"飛劍",icon:"🗡️"},armor:{name:"護甲",icon:"🛡️"},arm:{name:"機關臂",icon:"🦾"}};
+const EQUIP_MAX_LEVEL=10;
+function equipBonusAt(level){ // 單件裝備該等級的總戰力加成（增量8,10,12,…）

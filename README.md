@@ -69,8 +69,8 @@
    之後網址是 `https://<你的帳號>.github.io/zongmen-zhengce/`（這時還是試玩版）。
 3. **Supabase 建表**：到你的 Supabase 專案 → SQL Editor → 貼上 `supabase.sql` 全部內容 → Run。
 4. **建 Edge Function**：Supabase → Edge Functions → Create a new function，名稱填 `zongmen`。
-5. **貼後端程式**：把 `edge-parts/part1.txt` ~ `part8.txt` 依序貼進編輯器
-   （整份一次貼會被截斷，所以分八段；八段接起來就是完整的
+5. **貼後端程式**：把 `edge-parts/part1.txt` ~ `part13.txt` 依序貼進編輯器
+   （整份一次貼會被截斷，所以分段；全部接起來就是完整的
    `supabase/functions/zongmen/index.ts`）→ Deploy。
 6. **關掉 JWT 驗證**：該 function 的設定裡把「Verify JWT」關閉（跟修仙推演一樣，
    不關的話前端會被擋）。
@@ -85,7 +85,8 @@ AI 裁定在玩家的瀏覽器裡跑（免費 AI 端點、不用金鑰），所�
 理論上可以偽造裁定結果送給後端。後端會權威夾限：數值上限、政策冷卻（建築縮短後下限 10 秒）、
 最多 3 條政策、新手護盾、數值下限、建築功能種類/數值/造價/等級、
 秘境冷卻與數值、攻打勝負/搶錢/冷卻/護盾、結盟申請、
-每日事件加倍、等級收益加成都在伺服器端強制，偽造最多只能拿到
+每日事件加倍、等級收益加成、討伐體力/戰鬥結算、每日委託進度、
+鍛造/招募扣款都在伺服器端強制，偽造最多只能拿到
 「一條政策的上限效果」，弄不垮別人、也刷不了無限資源。跟修仙推演同一個取捨。
 
 AI 端點是免費的 `auto/free`，模型會輪換，偶爾格式不對或夾英文——
@@ -98,5 +99,5 @@ AI 端點是免費的 `auto/free`，模型會輪換，偶爾格式不對或夾�
 - `docs/config.js` — `API_BASE` 設定（空 = 試玩版）
 - `supabase.sql` — `zongmen_store` KV 表
 - `supabase/functions/zongmen/index.ts` — 後端 Edge Function
-- `edge-parts/part1.txt` ~ `part8.txt` — 後端分段貼上版（拼接 == index.ts）
+- `edge-parts/part1.txt` ~ `part13.txt` — 後端分段貼上版（拼接 == index.ts）
 - `test-harness.js` — `node test-harness.js` 跑全部測試（斷言數以執行輸出為準）

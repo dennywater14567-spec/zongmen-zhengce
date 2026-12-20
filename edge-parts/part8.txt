@@ -1,61 +1,68 @@
-   me.allies??=[];target.allies??=[];me.allyRequests??=[];target.allyRequests??=[];
-   // 對方先申請過我：按結盟視同接受
-   const incoming=me.allyRequests.findIndex((r:any)=>r.fromId===target.username);
-   if(incoming>=0&&!target.npc){
-    me.allyRequests.splice(incoming,1);
-    if(!me.allies.includes(target.username))me.allies.push(target.username);
-    if(!target.allies.includes(me.username))target.allies.push(me.username);
-    db.feed.unshift({headline:`🤝 ${me.sect} 與 ${target.sect} 結為盟友，互不攻打！`,
-     sect:me.sect,policy:"結盟",at:now});
-    db.feed=db.feed.slice(0,100);
-    target.pending.push(`🤝 ${me.sect} 掌門 ${me.leader} 接受了你的結盟申請，你們是盟友了。`);
-    target.pending=target.pending.slice(-20);
-    await saveDb(db);
-    return send(200,{me:pubMe(me),allied:true,message:"已與 "+target.sect+" 結為盟友！"});
-   }
-   const gate=allyGate({...me,id:me.username},{...target,id:target.username});
-   if(!gate.ok)return send(400,{error:gate.reason});
-   if(target.npc){ // NPC：聲望>=100 自動接受（gate 已擋不足者）
-    if(!me.allies.includes(target.username))me.allies.push(target.username);
-    if(!target.allies.includes(me.username))target.allies.push(me.username);
-    db.feed.unshift({headline:`🤝 ${me.sect} 與 ${target.sect}（NPC）結為盟友，互不攻打！`,
-     sect:me.sect,policy:"結盟",at:now});
-    db.feed=db.feed.slice(0,100);
-    await saveDb(db);
-    return send(200,{me:pubMe(me),allied:true,message:target.sect+" 接受結盟，你們是盟友了！"});
-   }
-   target.allyRequests.push({fromId:me.username,fromSect:me.sect,fromLeader:me.leader,at:now});
-   target.pending.push(`🤝 ${me.sect} 掌門 ${me.leader} 向你提出結盟申請，登入後可在宗門頁接受或拒絕。`);
-   target.pending=target.pending.slice(-20);
-   await saveDb(db);
-   return send(200,{me:pubMe(me),pending:true,
-    message:"已向 "+target.sect+" 送出結盟申請，等對方掌門回覆。"});
-  }
-  if(path==="/api/ally-respond"){
-   const now=Date.now();
-   me.allies??=[];me.allyRequests??=[];
-   const fromId=String(body.fromId||"");
-   const idx=me.allyRequests.findIndex((r:any)=>r.fromId===fromId);
-   if(idx<0)return send(400,{error:"找不到這份結盟申請"});
-   const req=me.allyRequests.splice(idx,1)[0];
-   const other=db.users[fromId];
-   if(body.accept&&other){
-    other.allies??=[];
-    if(!me.allies.includes(fromId))me.allies.push(fromId);
-    if(!other.allies.includes(me.username))other.allies.push(me.username);
-    db.feed.unshift({headline:`🤝 ${me.sect} 與 ${other.sect} 結為盟友，互不攻打！`,
-     sect:me.sect,policy:"結盟",at:now});
-    db.feed=db.feed.slice(0,100);
-    if(!other.npc){other.pending.push(`🤝 ${me.sect} 掌門 ${me.leader} 接受了你的結盟申請，你們是盟友了。`);
-     other.pending=other.pending.slice(-20);}
-    await saveDb(db);
-    return send(200,{me:pubMe(me),allied:true,message:"已與 "+other.sect+" 結為盟友！"});
-   }
-   if(other&&!other.npc){other.pending.push(`🤝 ${me.sect} 掌門 ${me.leader} 婉拒了你的結盟申請。`);
-    other.pending=other.pending.slice(-20);}
-   await saveDb(db);
-   return send(200,{me:pubMe(me),allied:false,message:"已拒絕 "+req.fromSect+" 的結盟申請。"});
-  }
-  return send(404,{error:"unknown"});
- }catch(e){return send(500,{error:"伺服器錯誤"})}
-});
+ u.quests.chestClaimed=true;
+ return {got:grantReward(u,QUEST_CHEST,now)};
+}
+// ===== 鍛造與招募 =====
+function forgeEquip(u,item,rng,now){
+ ensureGrind(u,now);
+ if(!EQUIP_ITEMS[item])return {error:"找不到這件裝備"};
+ const level=u.equip[item];
+ if(level>=EQUIP_MAX_LEVEL)return {error:EQUIP_ITEMS[item].name+"已滿級"};
+ const cost=forgeCost(item,level);
+ if(u.lingshi<cost.lingshi)return {error:"靈石不足：需要 "+cost.lingshi+"，你只有 "+u.lingshi};
+ for(const k in MATERIALS)if(cost[k]>0&&u.materials[k]<cost[k])
+  return {error:MATERIALS[k].name+"不足：需要 "+cost[k]+"，你只有 "+u.materials[k]+"（討伐妖獸會掉）"};
+ u.lingshi-=cost.lingshi;
+ for(const k in MATERIALS)u.materials[k]-=cost[k]||0;
+ const crit=rng()<0.10&&level+2<=EQUIP_MAX_LEVEL; // 10% 大成功多升一級，永不失敗爆裝
+ const newLevel=level+(crit?2:1);
+ const powerGain=equipBonusAt(newLevel)-equipBonusAt(level);
+ u.equip[item]=newLevel;u.power+=powerGain;
+ bumpQuest(u,"forge",now);
+ return {item,level:newLevel,crit,powerGain,cost};
+}
+const RECRUIT_COST=150,RECRUIT_COUNT=5;
+function recruitDisciples(u,rng,now){
+ ensureGrind(u,now);
+ if(u.lingshi<RECRUIT_COST)return {error:"靈石不足：招募需要 "+RECRUIT_COST+"，你只有 "+u.lingshi};
+ u.lingshi-=RECRUIT_COST;
+ const got={fan:0,liang:0,tian:0};
+ for(let i=0;i<RECRUIT_COUNT;i++){
+  const r=rng();
+  if(r<0.05)got.tian++;else if(r<0.30)got.liang++;else got.fan++;
+ }
+ u.disciples+=RECRUIT_COUNT;
+ u.talent.fan+=got.fan;u.talent.liang+=got.liang;u.talent.tian+=got.tian;
+ const powerGain=got.liang*1+got.tian*4; // 良才+1戰力、天才+4戰力
+ u.power+=powerGain;
+ bumpQuest(u,"recruit",now);
+ return {got,powerGain,cost:RECRUIT_COST};
+}
+function rewardText(r){
+ const parts=[];
+ for(const k in r||{}){
+  if(k==="lingshi")parts.push("💎靈石 +"+r[k]);
+  else if(k==="stamina")parts.push("⚡體力 +"+r[k]);
+  else if(MATERIALS[k])parts.push(MATERIALS[k].icon+MATERIALS[k].name+" +"+r[k]);
+ }
+ return parts.join("、");
+}
+/*GRIND-END*/
+
+
+function pub(u:any){
+ return {id:u.username,leader:u.leader,sect:u.sect,faction:u.faction,guest:!!u.guest,npc:!!u.npc,
+  lingshi:u.lingshi,disciples:u.disciples,power:u.power,fame:u.fame,
+  policies:u.policies,createdAt:u.createdAt,shield:!u.npc&&Date.now()-u.createdAt<SHIELD_MS,
+  title:sectLevel(u.fame).title,levelBonusPct:sectLevel(u.fame).bonusPct,
+  allies:u.allies||[],allyRequestsFrom:(u.allyRequests||[]).map((r:any)=>r.fromId)};
+}
+function pubMe(u:any){const now=Date.now();ensureGrind(u,now);
+ return {...pub(u),pending:u.pending,lastPolicyAt:u.lastPolicyAt,buildings:u.buildings||[],lastExploreAt:u.lastExploreAt||0,
+ level:sectLevel(u.fame),allyRequests:u.allyRequests||[],lastAttackAt:u.lastAttackAt||0,
+ stamina:staminaState(u,now),staminaRaw:u.stamina,materials:u.materials,equip:u.equip,equipPowerBonus:equipPowerBonus(u),
+ talent:u.talent,battle:u.battle,quests:questList(u,now),
+ chestClaimed:u.quests.chestClaimed,questDate:u.quests.date};}
+function send(code:number,obj:any){return new Response(JSON.stringify(obj),{status:code,headers:{...CORS,"Content-Type":"application/json"}})}
+Deno.serve(async(req)=>{
+ if(req.method==="OPTIONS")return new Response(null,{headers:CORS});
+ const url=new URL(req.url);const path=url.pathname.replace(/^.*\/zongmen/,"")||"/api/state";
