@@ -1,14 +1,3 @@
- return applied;
-}
-function applyIncome(u:any,now:number){
- let total=0;const rate=60+buildingEffects(u).passiveBonus;
- if(!u.lastIncomeAt)u.lastIncomeAt=now;
- else{
-  const elapsed=now-u.lastIncomeAt;
-  if(elapsed>=259200000){u.lingshi+=rate*72;u.lastIncomeAt=now;total+=rate*72;}
-  else if(elapsed>0){const gain=Math.floor(elapsed/3600000*rate);
-   u.lingshi+=gain;u.lastIncomeAt+=gain*3600000/rate;total+=gain;}
- }
  return total+applyPolicyYield(u,now).lingshi+applyBuildingYield(u,now).lingshi;
 }
 // 生效政策持續收益：依頒布時 AI 判定的變化量換算每小時收益（與前端引擎相同）
@@ -23,6 +12,7 @@ function policyYield(delta:any,policyYieldPct?:number){
 }
 function applyPolicyYield(u:any,now:number){
  const total:any={lingshi:0,disciples:0,power:0,fame:0};
+ const levelMult=1+sectLevel(u.fame).bonusPct/100; // 宗門等級：政策靈石收益加成
  for(const p of u.policies||[]){
   if(!p.yield){p.yield={lingshi:36,disciples:0,power:0,fame:0};p.yieldV2=true;p.lastYieldAt=now;p.yieldAcc={};continue;}
   if(!p.lastYieldAt){p.lastYieldAt=now;continue;}
@@ -31,7 +21,7 @@ function applyPolicyYield(u:any,now:number){
   if(hours<=0)continue;
   p.yieldAcc=p.yieldAcc||{};
   for(const k of KEYS){
-   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0);
+   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0)*(k==="lingshi"?levelMult:1);
    const g=Math.floor(p.yieldAcc[k]);p.yieldAcc[k]-=g;
    u[k]=(u[k]||0)+g;total[k]+=g;
   }
@@ -54,3 +44,25 @@ function clampBuilding(b:any){
  return {name,desc,kind:b.kind,
   value:Math.max(k.min,Math.min(k.max,Math.round(+b.value||k.min))),
   cost:Math.max(300,Math.min(2000,Math.round(+b.cost||800))),
+  level:0,lastYieldAt:0,yieldAcc:{}};
+}
+function validateBuildings(list:any){
+ if(!Array.isArray(list)||list.length!==10)return null;
+ const out:any[]=[],kindCount:any={};
+ for(const b of list){
+  const c=clampBuilding(b);if(!c)return null;
+  kindCount[c.kind]=(kindCount[c.kind]||0)+1;
+  if(kindCount[c.kind]>2)return null;
+  out.push(c);
+ }
+ return out;
+}
+function buildingEffects(u:any){
+ const e:any={lingshiYield:0,passiveBonus:0,disciplesYield:0,powerYield:0,fameYield:0,policyYieldPct:0,cooldownCut:0};
+ for(const b of u.buildings||[])if(b.level>0&&e[b.kind]!==undefined)e[b.kind]+=b.value*b.level;
+ return e;
+}
+function effectiveCooldownMs(u:any){
+ return Math.max(10000,COOLDOWN_MS-buildingEffects(u).cooldownCut*1000);
+}
+function buildCost(b:any){

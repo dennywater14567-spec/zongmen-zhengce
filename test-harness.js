@@ -12,7 +12,10 @@ const engine = new Function(m[1] + `
   parseAIJSON,validateAIResult,buildPrompt,makeTrialState,serializeTrial,parseTrial,countSects,
   BUILDING_KINDS,BUILDING_MAX_LEVEL,BUILDING_REGEN_COST,clampBuilding,validateBuildings,buildingEffects,
   effectiveCooldownMs,buildCost,tryBuild,applyBuildingYield,buildingEffectText,buildBuildingsPrompt,
-  EXPLORE_COOLDOWN_MS,EXPLORE_CAPS,clampExplore,exploreGate,validateExploreResult,buildExplorePrompt};`)();
+  EXPLORE_COOLDOWN_MS,EXPLORE_CAPS,clampExplore,exploreGate,validateExploreResult,buildExplorePrompt,
+  LEVELS,sectLevel,policyLingshiRate,hourlyLingshi,WORLD_EVENTS,taipeiDateStr,dailyEvent,
+  eventMatches,eventBoostSelfDelta,ATTACK_COOLDOWN_MS,ALLY_NPC_FAME,attackChance,resolveAttack,
+  attackGate,allyGate};`)();
 const E = engine;
 let pass = 0, fail = 0;
 function ok(cond, name) {
@@ -222,10 +225,14 @@ for (const s of ["lingshi:[-250,400]", "disciples:[-10,30]", "power:[-15,40]", "
   ok(ts.includes(s), "後端含 " + s);
 for (const ep of ["/api/guest", "/api/register", "/api/login", "/api/claim",
                   "/api/state", "/api/policy", "/api/repeal", "/api/chat",
-                  "/api/buildings", "/api/build", "/api/explore"])
+                  "/api/buildings", "/api/build", "/api/explore",
+                  "/api/attack", "/api/ally", "/api/ally-respond"])
   ok(ts.includes(ep), "後端有端點 " + ep);
-const parts = [1, 2, 3, 4, 5, 6].map(i => fs.readFileSync(path.join(root, `edge-parts/part${i}.txt`), "utf8"));
-ok(parts.join("") === ts, "edge-parts 六段拼接 == index.ts");
+const partFiles = fs.readdirSync(path.join(root, "edge-parts"))
+  .filter(f => /^part\d+\.txt$/.test(f))
+  .sort((a, b) => parseInt(a.slice(4)) - parseInt(b.slice(4)));
+const parts = partFiles.map(f => fs.readFileSync(path.join(root, "edge-parts", f), "utf8"));
+ok(parts.join("") === ts, `edge-parts ${parts.length} 段拼接 == index.ts`);
 parts.forEach((p, i) => ok(p.split("\n").length - 1 < 70, `part${i + 1} 少於 70 行`));
 const sql = fs.readFileSync(path.join(root, "supabase.sql"), "utf8");
 ok(sql.includes("zongmen_store") && sql.includes("service_role"), "supabase.sql 建表 + service_role 授權");
@@ -294,6 +301,144 @@ ok(html.includes("宗門建設") && html.includes("秘境探險") && html.includ
    "前端有建設區與秘境區");
 ok(html.includes("buildBuildingsPrompt") && html.includes("嚴禁正氣凜然的煉丹堂"),
    "前端建築 prompt 含荒謬搭配禁例");
+
+
+console.log("== 宗門等級與稱號 ==");
+eq(E.sectLevel(0).title, "無名小宗", "聲望0=無名小宗");
+eq(E.sectLevel(199).title, "無名小宗", "聲望199未升級");
+eq([E.sectLevel(200).title, E.sectLevel(200).bonusPct], ["地方名門", 10], "聲望200=地方名門+10%");
+eq([E.sectLevel(258).title, E.sectLevel(258).bonusPct, E.sectLevel(258).fameToNext],
+   ["地方名門", 10, 242], "天工門聲望258=地方名門+10%、距一方霸主242");
+eq([E.sectLevel(500).title, E.sectLevel(500).bonusPct], ["一方霸主", 20], "聲望500=一方霸主+20%");
+eq([E.sectLevel(1000).title, E.sectLevel(1000).bonusPct], ["修仙界巨擘", 30], "聲望1000=巨擘+30%");
+eq([E.sectLevel(2000).title, E.sectLevel(2000).bonusPct, E.sectLevel(2000).nextTitle],
+   ["仙朝", 40, null], "聲望2000=仙朝+40%最高級");
+eq(E.sectLevel(-50).title, "無名小宗", "負聲望不壞");
+eq(E.sectLevel(undefined).bonusPct, 0, "舊資料無聲望不壞");
+// 等級加成真的進結算：同政策、聲望258比聲望0多10%
+const lvBase = fame => ({ ...E.newSect("夜袍客", "天工門", "中立", now), fame,
+  policies: [{ text: "收租", at: now, yield: { lingshi: 120, disciples: 0, power: 0, fame: 0 }, lastYieldAt: now, yieldAcc: {} }] });
+const lv0 = lvBase(0), lv258 = lvBase(258);
+eq(E.applyPolicyYield(lv0, now + 10 * 3600000).lingshi, 1200, "無名小宗10小時政策收益1200");
+eq(E.applyPolicyYield(lv258, now + 10 * 3600000).lingshi, 1320, "地方名門10小時政策收益1320（+10%真的入帳）");
+eq(E.hourlyLingshi({ ...lvBase(258), policies: [
+  { yield: { lingshi: 120 } }, { yield: { lingshi: 90 } }, { yield: { lingshi: 60 } }] }),
+  357, "天工門總收益顯示含等級加成：60+(120+90+60)x1.1=357/時");
+eq(E.hourlyLingshi(lvBase(0)), 180, "無等級加成總收益60+120=180/時");
+
+console.log("== 每日世界事件 ==");
+ok(E.WORLD_EVENTS.length >= 8, "至少8種事件");
+const evNames = new Set();
+for (let i = 0; i < 8; i++) evNames.add(E.dailyEvent(now + i * 86400000).name);
+eq(evNames.size, 8, "連續8天輪替8種不同事件");
+eq(E.dailyEvent(now).name, E.dailyEvent(now + 8 * 86400000).name, "8天後回到同一事件");
+// 台北日期邊界：UTC 2026-12-20 16:30 = 台北 12-21 00:30
+eq(E.taipeiDateStr(Date.UTC(2026, 11, 20, 16, 30)), "2026-12-21", "台北日期跨日正確");
+eq(E.taipeiDateStr(Date.UTC(2026, 11, 20, 15, 30)), "2026-12-20", "台北日期未跨日正確");
+ok(E.dailyEvent(Date.UTC(2026, 11, 20, 4, 0)).date === "2026-12-20", "事件帶台北日期");
+const shopEv = E.WORLD_EVENTS.find(e => e.name === "商隊雲集");
+ok(E.eventMatches("飛劍快遞與傳訊玉簡收取運費", shopEv), "商隊雲集命中快遞收費政策");
+ok(E.eventMatches("機關傀儡包月租賃收租金", shopEv), "商隊雲集命中租賃政策");
+ok(!E.eventMatches("閉關鎖宗苦修三年", shopEv), "不相關政策不命中");
+for (const ev of E.WORLD_EVENTS)
+  ok(ev.keywords.length >= 4 && ev.hint && ev.desc, "事件「" + ev.name + "」有關鍵字/提示/說明");
+// 加倍真的生效且受上限夾限
+eq(E.eventBoostSelfDelta({ lingshi: 100, disciples: 5 }, true).delta.lingshi, 200, "命中事件即時靈石加倍100→200");
+eq(E.eventBoostSelfDelta({ lingshi: 300 }, true).delta.lingshi, 400, "加倍受既有上限400夾限");
+eq(E.eventBoostSelfDelta({ lingshi: 400 }, true).doubled, false, "已達上限時明說沒加倍到");
+eq(E.eventBoostSelfDelta({ lingshi: -200 }, true).delta.lingshi, -200, "花錢不加倍（成本不翻倍）");
+eq(E.eventBoostSelfDelta({ lingshi: 100 }, false).delta.lingshi, 100, "未命中收益正常");
+// 每小時收益也加倍：命中後 yield 由加倍後數字換算
+eq(E.policyYield(E.eventBoostSelfDelta({ lingshi: 100 }, true).delta).lingshi, 60,
+   "命中事件每小時收益加倍30→60");
+eq(E.policyYield({ lingshi: 100 }).lingshi, 30, "未命中每小時收益30");
+
+console.log("== 攻打判定 ==");
+const pct = (a, d) => Math.round(E.attackChance(a, d) * 100);
+ok(Math.abs(pct(326, 550) - 30) <= 2, `戰力326打仙丹宗550勝率約三成（實際${pct(326, 550)}%）`);
+ok(pct(326, 100) >= 80, `戰力326打弱宗門100勝率八成以上（實際${pct(326, 100)}%）`);
+eq(pct(500, 500), 50, "同戰力五五開");
+ok(pct(100, 900) >= 5 && pct(900, 100) <= 95, "勝率夾在5%~95%，弱者有機會、強者不必勝");
+// 勝率曲線模擬：326打550 跑20000場
+let wins = 0; for (let i = 0; i < 20000; i++) if (E.resolveAttack({ power: 326, disciples: 194 }, { power: 550, lingshi: 11000 }, Math.random()).win) wins++;
+ok(wins / 20000 > 0.27 && wins / 20000 < 0.33, `模擬20000場勝率約三成（實際${(wins / 200).toFixed(1)}%）`);
+let rWin = E.resolveAttack({ power: 900, disciples: 100 }, { power: 100, lingshi: 11000 }, 0.01);
+eq([rWin.win, rWin.loot], [true, 500], "贏：搶10%但上限500");
+rWin = E.resolveAttack({ power: 900, disciples: 100 }, { power: 100, lingshi: 3000 }, 0.01);
+eq(rWin.loot, 300, "贏：搶對方10%靈石");
+rWin = E.resolveAttack({ power: 900, disciples: 100 }, { power: 100, lingshi: 0 }, 0.01);
+eq(rWin.loot, 0, "對方沒錢搶0，不變負數");
+const rLose = E.resolveAttack({ power: 100, disciples: 194 }, { power: 900, lingshi: 5000 }, 0.99);
+eq([rLose.win, rLose.disciplesLost], [false, 10], "輸：折損約5%弟子（194→10）");
+eq(E.resolveAttack({ power: 100, disciples: 1000 }, { power: 900, lingshi: 0 }, 0.99).disciplesLost, 20,
+   "折損上限20");
+eq(E.resolveAttack({ power: 100, disciples: 8 }, { power: 900, lingshi: 0 }, 0.99).disciplesLost, 2,
+   "折損下限2且不打到歸零（8弟子剩6）");
+eq(E.resolveAttack({ power: 100, disciples: 5 }, { power: 900, lingshi: 0 }, 0.99).disciplesLost, 0,
+   "弟子已是下限5時不再折損");
+
+console.log("== 攻打/結盟擋下規則 ==");
+const atkMe = { id: "me1", sect: "天工門", fame: 258, power: 326, allies: ["npc:文墨書院"], lastAttackAt: 0 };
+const npcT = { id: "npc:仙丹宗", sect: "仙丹宗", npc: true, power: 550, createdAt: 0 };
+ok(E.attackGate(atkMe, npcT, now).ok, "可攻打NPC（無護盾）");
+ok(!E.attackGate(atkMe, atkMe, now).ok, "不能攻打自己");
+const allyReason = E.attackGate(atkMe, { id: "npc:文墨書院", sect: "文墨書院", npc: true, createdAt: 0 }, now);
+ok(!allyReason.ok && allyReason.reason.includes("盟友"), "盟友不能攻打並說明原因");
+const shieldReason = E.attackGate(atkMe, { id: "new1", sect: "新宗", npc: false, createdAt: now - 3600000 }, now);
+ok(!shieldReason.ok && shieldReason.reason.includes("護盾"), "新真人宗門24小時護盾擋下");
+ok(E.attackGate(atkMe, { id: "old1", sect: "老宗", npc: false, createdAt: now - 90000000 }, now).ok,
+   "護盾過期可攻打");
+const cdReason = E.attackGate({ ...atkMe, lastAttackAt: now }, npcT, now + 3600000);
+ok(!cdReason.ok && cdReason.reason.includes("冷卻"), "攻打冷卻4小時擋下（重送不能重複搶）");
+ok(E.attackGate({ ...atkMe, lastAttackAt: now }, npcT, now + E.ATTACK_COOLDOWN_MS).ok, "4小時後可再攻打");
+eq(E.ATTACK_COOLDOWN_MS, 14400000, "攻打冷卻=4小時");
+ok(E.allyGate(atkMe, npcT).ok, "聲望258可與NPC結盟（自動接受）");
+const lowFame = E.allyGate({ ...atkMe, fame: 50 }, npcT);
+ok(!lowFame.ok && lowFame.reason.includes("100"), "聲望不足100與NPC結盟被拒並說明");
+ok(!E.allyGate(atkMe, { id: "npc:文墨書院", sect: "文墨書院", npc: true }).ok, "已是盟友不能重複結盟");
+ok(!E.allyGate(atkMe, atkMe).ok, "不能跟自己結盟");
+ok(E.allyGate({ ...atkMe, fame: 0 }, { id: "real1", sect: "真人宗", npc: false }).ok,
+   "與真人結盟不受聲望限制（送申請）");
+const dupReq = E.allyGate(atkMe, { id: "real1", sect: "真人宗", npc: false, allyRequestsFrom: ["me1"] });
+ok(!dupReq.ok && dupReq.reason.includes("已送出"), "重複送結盟申請被擋");
+
+console.log("== 舊資料相容 ==");
+const oldSect = { leader: "夜袍客", sect: "天工門", faction: "中立", lingshi: 5618, disciples: 194,
+  power: 326, fame: 258, policies: [{ text: "舊政策", at: now, yield: { lingshi: 120, disciples: 0, power: 0, fame: 0 }, lastYieldAt: now, yieldAcc: {} }],
+  pending: [], buildings: [], createdAt: now - 86400000, lastPolicyAt: 0, lastIncomeAt: now };
+ok(E.hourlyLingshi(oldSect) === 192, "舊宗門（無allies等新欄位）總收益計算不壞：60+120x1.1=192");
+ok(E.attackGate(oldSect, npcT, now).ok, "舊宗門無lastAttackAt可攻打");
+const oldTrial = E.parseTrial(JSON.stringify({ me: { ...oldSect }, npcs: E.NPC_SECTS, feed: [] }));
+eq([oldTrial.me.allies, oldTrial.me.lastAttackAt], [[], 0], "舊試玩存檔補新欄位不壞");
+
+console.log("== 三功能後端一致性 ==");
+// 後端 FEATURES 段抽出實際執行，與前端同一組數字
+const featSrc = ts.match(/\/\*FEATURES-START\*\/([\s\S]*?)\/\*FEATURES-END\*\//);
+ok(!!featSrc, "後端有 FEATURES 段");
+const featHtml = html.match(/\/\*FEATURES-START\*\/([\s\S]*?)\/\*FEATURES-END\*\//);
+ok(!!featHtml, "前端有 FEATURES 段");
+const backendFeat = new Function(
+  "const CAPS={self:{lingshi:[-250,400]}};const SHIELD_MS=86400000;" +
+  "function buildingEffects(){return {passiveBonus:0,lingshiYield:0};}" +
+  featSrc[1].replace(/:any/g, "").replace("(a:number,p)", "(a,p)").replace("(k:string)", "k") +
+  " return {sectLevel,dailyEvent,eventMatches,eventBoostSelfDelta,attackChance,resolveAttack,attackGate,allyGate,LEVELS,WORLD_EVENTS};")();
+eq(backendFeat.sectLevel(258), E.sectLevel(258), "後端等級判定與前端一致");
+eq(backendFeat.dailyEvent(now).name, E.dailyEvent(now).name, "後端今日事件與前端一致");
+eq(Math.round(backendFeat.attackChance(326, 550) * 100), pct(326, 550), "後端勝率與前端一致");
+eq(backendFeat.resolveAttack({ power: 900, disciples: 100 }, { power: 100, lingshi: 11000 }, 0.01).loot, 500,
+   "後端搶錢上限500");
+ok(!backendFeat.attackGate({ id: "a", allies: ["b"], lastAttackAt: 0 },
+   { id: "b", npc: true, createdAt: 0 }, now).ok, "後端盟友擋攻打");
+ok(!backendFeat.allyGate({ id: "a", fame: 10, allies: [] }, { id: "npc:x", npc: true }).ok,
+   "後端NPC結盟聲望門檻擋下");
+for (const s of ["ATTACK_COOLDOWN_MS=14400000", "ALLY_NPC_FAME=100", "Math.min(500",
+                 "eventBoostSelfDelta(clampDelta", "dailyEvent(now)", "sectLevel(u.fame).bonusPct",
+                 "先進冷卻：重送請求不能重複搶錢", "allyRequests", "lastAttackAt=now"])
+  ok(ts.includes(s), "後端含 " + s);
+ok(html.includes("今日世界事件") && html.includes("⚔️ 攻打") && html.includes("🤝 結盟")
+   && html.includes("距「") && html.includes("hourlyLingshi(m)"),
+   "前端有事件橫幅/攻打/結盟/稱號進度/含加成總收益");
+ok(!html.includes("+(m.policies||[]).reduce"), "前端舊總收益公式已移除（無舊數字標籤殘留）");
 
 console.log(`\n結果：${pass} 通過，${fail} 失敗`);
 process.exit(fail ? 1 : 0);

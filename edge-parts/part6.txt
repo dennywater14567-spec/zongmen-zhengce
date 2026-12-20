@@ -1,3 +1,56 @@
+  if(path==="/api/claim"){
+   const c:any=checkAccount();if(c.error)return send(400,{error:c.error});
+   const old=me.username;delete db.users[old];me.username=c.un;me.guest=false;
+   me.salt=rand(8);me.pass=await sha256(me.salt+body.password);db.users[c.un]=me;
+   for(const k in db.sessions)if(db.sessions[k]===old)db.sessions[k]=c.un;
+   for(const k in db.users){const u=db.users[k];
+    if(u.allies)u.allies=u.allies.map((a:any)=>a===old?c.un:a);
+    if(u.allyRequests)for(const r of u.allyRequests)if(r.fromId===old)r.fromId=c.un;}
+   await saveDb(db);return send(200,{me:pubMe(me)});
+  }
+  if(path==="/api/policy"){
+   const now=Date.now();
+   const policy=String(body.policy||"").trim();
+   if(!policy||policy.length>POLICY_MAX)return send(400,{error:"政策要 1–"+POLICY_MAX+" 字"});
+   if(me.policies.length>=MAX_POLICIES)
+    return send(400,{error:"同時最多生效 "+MAX_POLICIES+" 條政策，先廢止一條"});
+   const wait=effectiveCooldownMs(me)-(now-(me.lastPolicyAt||0));
+   if(wait>0)return send(400,{error:"政策冷卻中，還剩 "+Math.ceil(wait/1000)+" 秒"});
+   let target=null;
+   if(body.targetId){
+    target=db.users[String(body.targetId)];
+    if(!target||target===me)return send(400,{error:"找不到這個宗門"});
+   }
+   applyIncome(me,now);
+   const ev=dailyEvent(now),evMatched=eventMatches(policy,ev);
+   const boosted=eventBoostSelfDelta(clampDelta(body.self,"self"),evMatched);
+   const appliedSelf=applyDelta(me,boosted.delta,false);
+   let appliedTarget=null;
+   if(target){
+    if(!target.npc)applyIncome(target,now); // NPC 無被動收入
+    const shield=!target.npc&&now-target.createdAt<SHIELD_MS; // NPC 無新手護盾
+    appliedTarget=applyDelta(target,clampDelta(body.target,"target"),shield);
+    if(!target.npc){ // NPC 不收通知、不會反制
+     target.pending.push(`📜 ${me.sect} 掌門 ${me.leader} 頒布「${policy}」，波及你的宗門`+
+      (shield?"（新手護盾已減半負面效果）":"")+"。你可以頒布政策反制。");
+     target.pending=target.pending.slice(-20);
+    }
+   }
+   const yld=policyYield(appliedSelf,buildingEffects(me).policyYieldPct);
+   me.policies.push({text:policy,at:now,yield:yld,lastYieldAt:now,yieldAcc:{}});me.lastPolicyAt=now;
+   const headline=String(body.headline||policy).slice(0,80);
+   db.feed.unshift({headline,sect:me.sect,policy,at:now});
+   db.feed=db.feed.slice(0,100);
+   await saveDb(db);
+   return send(200,{me:pubMe(me),appliedSelf,appliedTarget,yield:yld,
+    targetSect:target?target.sect:null,
+    event:{name:ev.name,icon:ev.icon,matched:evMatched,doubled:boosted.doubled}});
+  }
+
+  if(path==="/api/buildings"){
+   const list=validateBuildings(body.buildings);
+   if(!list)return send(400,{error:"建築圖紙不合規格（要恰好10樣、功能不重複太多），請重新生成"});
+   const now=Date.now();applyIncome(me,now);
    if(body.regen){
     if(!(me.buildings||[]).length)return send(400,{error:"還沒有建築圖紙，先免費生成一次"});
     if(me.lingshi<BUILDING_REGEN_COST)
@@ -13,40 +66,3 @@
   if(path==="/api/build"){
    const now=Date.now();applyIncome(me,now); // 先結算再扣錢，加成不追溯
    const b=(me.buildings||[])[+body.index];
-   if(!b)return send(400,{error:"找不到這棟建築"});
-   if(b.level>=BUILDING_MAX_LEVEL)return send(400,{error:"「"+b.name+"」已滿級"});
-   const cost=buildCost(b);
-   if(me.lingshi<cost)return send(400,{error:"靈石不足：需要 "+cost+"，你只有 "+me.lingshi});
-   me.lingshi-=cost;b.level+=1;b.lastYieldAt=now;
-   await saveDb(db);return send(200,{me:pubMe(me),building:b,cost});
-  }
-  if(path==="/api/explore"){
-   const now=Date.now();
-   const wait=EXPLORE_COOLDOWN_MS-(now-(me.lastExploreAt||0));
-   if(me.lastExploreAt&&wait>0)
-    return send(400,{error:"秘境冷卻中，還剩 "+Math.ceil(wait/60000)+" 分鐘"});
-   applyIncome(me,now);
-   const applied=applyDelta(me,clampExplore(body.self),false);
-   me.lastExploreAt=now;
-   const headline=String(body.headline||"秘境探險").slice(0,80);
-   db.feed.unshift({headline,sect:me.sect,policy:"秘境探險",at:now});
-   db.feed=db.feed.slice(0,100);
-   await saveDb(db);return send(200,{me:pubMe(me),applied});
-  }
-  if(path==="/api/repeal"){
-   const i=+body.index;
-   if(!(i>=0&&i<me.policies.length))return send(400,{error:"找不到這條政策"});
-   const removed=me.policies.splice(i,1)[0];
-   await saveDb(db);return send(200,{me:pubMe(me),removed});
-  }
-  if(path==="/api/ack"){me.pending=[];await saveDb(db);return send(200,{me:pubMe(me)});}
-  if(path==="/api/chat"){
-   const text=String(body.text||"").trim().slice(0,200);
-   if(!text)return send(400,{error:"訊息不能空"});
-   db.chat.push({who:me.leader,sect:me.sect,text,at:Date.now()});
-   db.chat=db.chat.slice(-200);
-   await saveDb(db);return send(200,{ok:true});
-  }
-  return send(404,{error:"unknown"});
- }catch(e){return send(500,{error:"伺服器錯誤"})}
-});

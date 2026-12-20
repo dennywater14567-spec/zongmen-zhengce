@@ -51,7 +51,8 @@ function newSect(leader,sect,faction,now){
  return {leader:String(leader||"").slice(0,12),sect:String(sect||"").slice(0,12),
   faction:["正道","魔道","中立"].includes(faction)?faction:"中立",
   lingshi:START.lingshi,disciples:START.disciples,power:START.power,fame:START.fame,
-  policies:[],pending:[],buildings:[],createdAt:now,lastPolicyAt:0,lastIncomeAt:now,lastExploreAt:0};
+  policies:[],pending:[],buildings:[],allies:[],allyRequests:[],lastAttackAt:0,
+  createdAt:now,lastPolicyAt:0,lastIncomeAt:now,lastExploreAt:0};
 }
 function clampDelta(d,kind){
  const caps=CAPS[kind],out={};
@@ -101,6 +102,7 @@ function policyYield(delta,policyYieldPct){
 }
 function applyPolicyYield(sect,now){
  const total={lingshi:0,disciples:0,power:0,fame:0};
+ const levelMult=1+sectLevel(sect.fame).bonusPct/100; // 宗門等級：政策靈石收益加成
  for(const p of sect.policies||[]){
   if(!p.yield){p.yield={lingshi:36,disciples:0,power:0,fame:0};p.yieldV2=true;p.lastYieldAt=now;p.yieldAcc={};continue;}
   if(!p.lastYieldAt){p.lastYieldAt=now;continue;}
@@ -109,7 +111,7 @@ function applyPolicyYield(sect,now){
   if(hours<=0)continue;
   p.yieldAcc=p.yieldAcc||{};
   for(const k of KEYS){
-   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0);
+   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0)*(k==="lingshi"?levelMult:1);
    const g=Math.floor(p.yieldAcc[k]);p.yieldAcc[k]-=g;
    sect[k]=(sect[k]||0)+g;total[k]+=g;
   }
@@ -330,8 +332,108 @@ function parseTrial(json){
  s.npcs=Array.isArray(s.npcs)&&s.npcs.length?s.npcs:JSON.parse(JSON.stringify(NPC_SECTS));
  s.feed=Array.isArray(s.feed)?s.feed:[];
  s.me.policies=s.me.policies||[];s.me.pending=s.me.pending||[];s.me.buildings=s.me.buildings||[];s.me.lastExploreAt=s.me.lastExploreAt||0;
+ s.me.allies=s.me.allies||[];s.me.allyRequests=s.me.allyRequests||[];s.me.lastAttackAt=s.me.lastAttackAt||0;
  return s;
 }
+/*FEATURES-START*/
+// ===== 攻打與外交 / 每日世界事件 / 宗門等級稱號（前後端同一組數字）=====
+const LEVELS=[{fame:0,title:"無名小宗",bonusPct:0},{fame:200,title:"地方名門",bonusPct:10},
+ {fame:500,title:"一方霸主",bonusPct:20},{fame:1000,title:"修仙界巨擘",bonusPct:30},
+ {fame:2000,title:"仙朝",bonusPct:40}];
+function sectLevel(fame){
+ const f=+fame||0;let idx=0;
+ LEVELS.forEach((l,i)=>{if(f>=l.fame)idx=i;});
+ const cur=LEVELS[idx],next=LEVELS[idx+1]||null;
+ return {index:idx,title:cur.title,bonusPct:cur.bonusPct,
+  nextTitle:next?next.title:null,nextFame:next?next.fame:null,
+  fameToNext:next?next.fame-f:0};
+}
+function policyLingshiRate(sect){ // 含等級加成的政策靈石收益/小時
+ const mult=1+sectLevel(sect.fame).bonusPct/100;
+ return (sect.policies||[]).reduce((a,p)=>a+((p.yield&&p.yield.lingshi)||36)*mult,0);
+}
+function hourlyLingshi(sect){ // 畫面顯示的總收益/小時（被動+建築+政策含等級加成）
+ return Math.round(60+buildingEffects(sect).passiveBonus+buildingEffects(sect).lingshiYield
+  +policyLingshiRate(sect));
+}
+const WORLD_EVENTS=[
+ {name:"靈石礦脈出世",icon:"⛏️",desc:"深山靈石礦脈出世，各宗搶著開採",
+  hint:"政策提到礦脈、開採、靈石、靈脈",keywords:["礦","開採","靈石","靈脈","挖"]},
+ {name:"妖獸潮",icon:"🐗",desc:"妖獸潮衝擊山門，守山獵妖的宗門大出風頭",
+  hint:"政策提到妖獸、獵妖、守山、討伐",keywords:["妖獸","獸潮","獵妖","守山","護山","討伐","防禦","妖"]},
+ {name:"正魔大戰",icon:"⚔️",desc:"正魔兩道開戰，站隊結盟的宗門聲勢大漲",
+  hint:"政策提到正道、魔道、宣戰、結盟、征伐",keywords:["正道","魔道","宣戰","結盟","聯盟","征伐","攻打","戰"]},
+ {name:"秘境開啟",icon:"🗺️",desc:"上古秘境開啟，探險尋寶正是時候",
+  hint:"政策提到秘境、探險、尋寶、遺跡",keywords:["秘境","探險","尋寶","遺跡","洞府","探秘"]},
+ {name:"丹藥大會",icon:"💊",desc:"丹藥大會開幕，丹藥藥材價格翻倍",
+  hint:"政策提到丹藥、煉丹、藥材",keywords:["丹","藥","煉丹","藥材"]},
+ {name:"飛劍大賽",icon:"🗡️",desc:"飛劍大賽開打，劍修宗門萬眾矚目",
+  hint:"政策提到飛劍、劍術、演武、御劍",keywords:["飛劍","劍","演武","御劍","比劍"]},
+ {name:"天降祥瑞",icon:"🌈",desc:"天降祥瑞，廣收弟子、講道傳法最得人心",
+  hint:"政策提到招募、收徒、弟子、講道、慶典",keywords:["祥瑞","祭天","祈福","慶典","招募","收徒","廣收","弟子","講道","傳道"]},
+ {name:"商隊雲集",icon:"🏪",desc:"各路商隊雲集坊市，做生意收費的宗門賺翻了",
+  hint:"政策提到商貿、通商、坊市、快遞、租賃、收費",keywords:["商","貿易","通商","坊市","快遞","運費","收費","租賃","出租","票號","匯兌","賣","買"]}];
+function taipeiDateStr(now){
+ return new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Taipei",
+  year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(now));
+}
+function dailyEvent(now){ // 依台北日期 deterministic 輪替，8 天一輪
+ const ds=taipeiDateStr(now),parts=ds.split("-").map(Number);
+ const days=Math.floor(Date.UTC(parts[0],parts[1]-1,parts[2])/86400000);
+ return {...WORLD_EVENTS[((days%8)+8)%8],date:ds};
+}
+function eventMatches(policy,ev){
+ const t=String(policy||"");
+ return !!ev&&ev.keywords.some(k=>t.includes(k));
+}
+function eventBoostSelfDelta(delta,matched){ // 命中事件：靈石收益加倍，仍受既有上限 400 夾限
+ const out={...delta};let doubled=false;
+ if(matched&&out.lingshi>0){
+  const nv=Math.min(CAPS.self.lingshi[1],out.lingshi*2);
+  doubled=nv>out.lingshi;out.lingshi=nv;
+ }
+ return {delta:out,doubled};
+}
+const ATTACK_COOLDOWN_MS=14400000,ALLY_NPC_FAME=100;
+function attackChance(attPower,defPower){ // 戰力326打550約三成、打100約八成七
+ const a=Math.max(10,+attPower||10),d=Math.max(10,+defPower||10);
+ const p=Math.pow(a,1.62)/(Math.pow(a,1.62)+Math.pow(d,1.62));
+ return Math.max(0.05,Math.min(0.95,p));
+}
+function resolveAttack(att,def,roll){
+ const chance=attackChance(att.power,def.power),win=roll<chance;
+ const loot=win?Math.min(500,Math.floor(Math.max(0,def.lingshi)*0.10)):0;
+ let disciplesLost=0;
+ if(!win){
+  disciplesLost=Math.max(2,Math.min(20,Math.round((att.disciples||0)*0.05)));
+  disciplesLost=Math.min(disciplesLost,Math.max(0,(att.disciples||0)-5)); // 不打到歸零
+ }
+ return {win,chance,loot,disciplesLost,attFame:win?5:-3,defFame:win?-5:3};
+}
+function attackGate(me,target,now){
+ if(!target)return {ok:false,reason:"找不到這個宗門"};
+ const myId=me.id||me.username,tgId=target.id||target.username;
+ if(target===me||(myId&&tgId&&myId===tgId))return {ok:false,reason:"不能攻打自己的宗門"};
+ if((me.allies||[]).includes(tgId))return {ok:false,reason:"盟友不能攻打"};
+ if(!target.npc&&target.createdAt&&now-target.createdAt<SHIELD_MS)
+  return {ok:false,reason:"新手護盾中（創立24小時內不能被打）"};
+ const wait=ATTACK_COOLDOWN_MS-(now-(me.lastAttackAt||0));
+ if(me.lastAttackAt&&wait>0)
+  return {ok:false,reason:"攻打冷卻中，還剩 "+Math.ceil(wait/60000)+" 分鐘",waitSec:Math.ceil(wait/1000)};
+ return {ok:true,reason:""};
+}
+function allyGate(me,target){
+ if(!target)return {ok:false,reason:"找不到這個宗門"};
+ const myId=me.id||me.username,tgId=target.id||target.username;
+ if(target===me||(myId&&tgId&&myId===tgId))return {ok:false,reason:"不能跟自己結盟"};
+ if((me.allies||[]).includes(tgId))return {ok:false,reason:"已經是盟友了"};
+ if(target.npc&&(me.fame||0)<ALLY_NPC_FAME)
+  return {ok:false,reason:"聲望要 "+ALLY_NPC_FAME+" 才能與 NPC 結盟（你目前 "+(me.fame||0)+"）"};
+ const reqFrom=target.allyRequestsFrom||(target.allyRequests||[]).map((r)=>r.fromId);
+ if(reqFrom.includes(myId))return {ok:false,reason:"已送出結盟申請，等對方回覆"};
+ return {ok:true,reason:""};
+}
+/*FEATURES-END*/
 /*ENGINE-END*/
 
 // ===== 前端 =====
@@ -343,6 +445,7 @@ let trial=null;        // 試玩版狀態
 let online=null;       // 線上版 {me,sects,feed,chat}
 let lastResult=null;   // 最近一次裁定結果（顯示用）
 let lastExplore=null;  // 最近一次秘境探險結果
+let lastBattle=null;   // 最近一次攻打結果
 let draftPolicy="",draftTarget="",draftChat=""; // 輸入草稿，重繪不遺失
 function toast(m){const t=$("toast");t.textContent=m;t.style.display="block";setTimeout(()=>t.style.display="none",4000);}
 function fmtTime(at){return new Date(at).toLocaleString("zh-TW",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});}
@@ -395,19 +498,41 @@ async function load(){
   render();
  }
 }
+function todayEvent(){return (ONLINE&&online?.event)||dailyEvent(Date.now());}
+function eventHtml(){
+ const ev=todayEvent();
+ return `<div class="card" style="border-color:var(--acc)"><h2>${esc(ev.icon)} 今日世界事件：${esc(ev.name)}</h2>
+  <div class="mut">${esc(ev.desc)}。今天頒布的政策只要${esc(ev.hint)}，靈石收益加倍
+  （即時靈石與每小時收益都加倍，仍受上限夾限：即時最多 +400、每小時最多 120）。事件每天台北時間換一個。</div></div>`;
+}
+function allyNames(m){
+ const ids=m.allies||[];
+ if(!ids.length)return "";
+ const names=ids.map(id=>{const s=allSects().find(x=>(ONLINE?x.id:x.id)===id);return s?s.sect:id;});
+ return `<div class="mut">🤝 盟友：${names.map(esc).join("、")}（盟友互不攻打）</div>`;
+}
 function render(){
  const m=me();
  if(!m)return renderStart();
  const sects=allSects().slice().sort((a,b)=>b.fame-a.fame||b.power-a.power);
  const targets=allSects().filter(s=>ONLINE?s.id!==m.id:s.sect!==m.sect);
- $("main").innerHTML=`
+ const lv=sectLevel(m.fame);
+ $("main").innerHTML=eventHtml()+`
  <div class="card">
   <h2>${esc(m.sect)} <span class="tag">${esc(m.faction)}</span>
+   <span class="tag me">👑 ${esc(lv.title)}</span>
    <span class="tag ${ONLINE?"":"npc"}">${ONLINE?"🌐 線上真人版":"🧪 試玩版（其他宗門是 NPC）"}</span></h2>
   <div class="mut">掌門 ${esc(m.leader)}${ONLINE&&m.guest?"（免註冊，建議綁定帳號）":""}</div>
   <div class="stats"><span>💎 靈石 ${m.lingshi}</span><span>👥 弟子 ${m.disciples}</span>
    <span>⚔️ 戰力 ${m.power}</span><span>🏆 聲望 ${m.fame}</span></div>
-  <div class="mut">宗門產業每小時 +${60+buildingEffects(m).passiveBonus+buildingEffects(m).lingshiYield+(m.policies||[]).reduce((a,p)=>a+((p.yield&&p.yield.lingshi)||36),0)} 靈石（被動＋建築＋政策收益，最多累積 72 小時）</div>
+  <div class="mut">宗門產業每小時 +${hourlyLingshi(m)} 靈石（被動＋建築＋政策收益${lv.bonusPct?"，含「"+esc(lv.title)+"」政策靈石收益 +"+lv.bonusPct+"%":""}，最多累積 72 小時）</div>
+  <div class="mut">👑 稱號「${esc(lv.title)}」：政策靈石收益 +${lv.bonusPct}%${lv.nextTitle?" · 距「"+esc(lv.nextTitle)+"」還差 "+lv.fameToNext+" 聲望（聲望 "+lv.nextFame+" 升級，收益加成再 +10%）":" · 已是最高稱號"}</div>
+  ${allyNames(m)}
+  <div class="mut"><span id="attackCdText"></span></div>
+  ${(m.allyRequests||[]).length?`<div style="color:var(--acc);margin-top:8px">🤝 結盟申請：${m.allyRequests.map(r=>
+   `<div class="row" style="margin:4px 0"><span>${esc(r.fromSect)}（掌門 ${esc(r.fromLeader)}）想跟你結盟</span>
+    <button data-ally-accept="${esc(r.fromId)}">接受結盟</button>
+    <button data-ally-reject="${esc(r.fromId)}">拒絕</button></div>`).join("")}</div>`:""}
   ${ONLINE?`<div class="mut">真人玩家 ${countSects(allSects()).real} 家 · NPC 宗門 ${countSects(allSects()).npc} 家（沒人時陪你玩，真人來了照樣互相影響）</div>`:""}
   ${m.pending?.length?`<div style="color:var(--acc);margin-top:8px">📩 ${m.pending.map(esc).join("<br>")}
    ${ONLINE?`<br><button id="ackBtn">知道了</button>`:""}</div>`:""}
@@ -435,12 +560,14 @@ function render(){
    現行政策 ${(m.policies||[]).length}/${MAX_POLICIES} 條 · <span id="cdText"></span></div>
   <button class="act" id="issueBtn">🤖 頒布政策，請 AI 裁定</button>
   <div class="mut">AI 裁定約需 10–25 秒。合理政策大多會成功、收益大於代價；只有離譜許願或招惹太強的宗門才容易受挫。不能直接弄垮別人，只能間接影響。</div>
+  <div class="mut">${esc(todayEvent().icon)} 今日事件「${esc(todayEvent().name)}」：政策${esc(todayEvent().hint)}，靈石收益加倍（受上限夾限）。</div>
  </div>
  ${lastResult?`<div class="card"><div class="mut">📰 修仙日報</div>
   <div class="headline">${esc(lastResult.headline)}</div>
   <div class="story">${esc(lastResult.story)}</div>
   ${deltaHtml("你的宗門",lastResult.appliedSelf)}
   ${lastResult.targetSect?deltaHtml(lastResult.targetSect,lastResult.appliedTarget):""}
+  ${lastResult.event?`<div class="mut">${esc(lastResult.event.icon||"🌍")} 今日事件「${esc(lastResult.event.name)}」：${lastResult.event.matched?(lastResult.event.doubled?"命中！靈石收益已加倍（受上限夾限）":"命中，但靈石已達上限、加倍被夾限"):"這條政策沒命中事件主題，收益正常"}</div>`:""}
   ${lastResult.yield&&yieldText(lastResult.yield)?`<div class="mut">⏳ 這條政策生效期間持續收益：${yieldText(lastResult.yield)}（最多累積 72 小時，廢止就停）</div>`:""}
   ${lastResult.reaction?`<div class="mut">💬 ${esc(lastResult.reaction)}</div>`:""}</div>`:""}
  <div class="card"><h2>📋 現行政策（${(m.policies||[]).length}/${MAX_POLICIES}）</h2>
@@ -469,12 +596,30 @@ function render(){
    <div class="story">${esc(lastExplore.story)}</div>
    ${deltaHtml("探險收穫",lastExplore.applied)}`:""}
  </div>
+ ${lastBattle?`<div class="card"><h2>⚔️ 戰報</h2>
+  <div class="headline">${esc(lastBattle.headline)}</div>
+  <div class="mut">勝率約 ${lastBattle.chancePct}%${lastBattle.win?" · 搶得靈石 +"+lastBattle.loot+"、聲望 +5":" · 折損弟子 "+lastBattle.disciplesLost+"、聲望 -3"}。下次攻打要等 4 小時冷卻。</div></div>`:""}
  <div class="card"><h2>🏆 修仙界宗門榜（依聲望）</h2>
-  ${sects.map((s,i)=>{const isMe=ONLINE?s.id===m.id:s.sect===m.sect;return `<div class="sectRow">
+  <div class="mut">⚔️攻打：冷卻 4 小時，贏搶對方 10% 靈石（上限 500）、聲望 +5；輸折損約 5% 弟子、聲望 -3。新宗門 24 小時護盾不能被打，盟友不能攻打。🤝結盟：NPC 聲望滿 100 自動接受，真人要等對方回覆。</div>
+  ${sects.map((s,i)=>{const isMe=ONLINE?s.id===m.id:s.sect===m.sect;
+   const sid=ONLINE?s.id:s.id;
+   const isAlly=(m.allies||[]).includes(sid);
+   const ag=isMe?{ok:false,reason:"自己的宗門"}:attackGate(m,s,Date.now());
+   const incoming=(m.allyRequests||[]).some(r=>r.fromId===sid);
+   const lg=isMe?{ok:false,reason:"自己的宗門"}:incoming?{ok:true,reason:""}:allyGate(m,s);
+   return `<div class="sectRow">
    <span>${i+1}. <b>${esc(s.sect)}</b>（${esc(s.faction)}）
+    <span class="tag">👑 ${esc(sectLevel(s.fame).title)}</span>
     ${isMe?'<span class="tag me">你</span>':s.npc?'<span class="tag npc">NPC</span>':'<span class="tag">真人</span>'}
+    ${isAlly?'<span class="tag me">🤝盟友</span>':""}
     ${ONLINE&&s.shield?'<span class="tag">🛡️新手護盾</span>':""}<br>
-    <span class="mut">掌門 ${esc(s.leader)} · 靈石 ${s.lingshi} · 弟子 ${s.disciples} · 戰力 ${s.power} · 聲望 ${s.fame}</span></span>
+    <span class="mut">掌門 ${esc(s.leader)} · 靈石 ${s.lingshi} · 弟子 ${s.disciples} · 戰力 ${s.power} · 聲望 ${s.fame}</span>
+    ${isMe?"":`<br><span class="row" style="margin-top:6px">
+     <button data-attack="${esc(sid)}" ${ag.ok?"":"disabled"}>⚔️ 攻打（勝率約 ${Math.round(attackChance(m.power,s.power)*100)}%）</button>
+     <button data-ally="${esc(sid)}" ${lg.ok?"":"disabled"}>${incoming?"🤝 接受結盟":"🤝 結盟"}</button>
+     ${!ag.ok?`<span class="mut">攻打：${esc(ag.reason)}</span>`:""}
+     ${!lg.ok?`<span class="mut">結盟：${esc(lg.reason)}</span>`:""}
+    </span>`}</span>
   </div>`;}).join("")}
   ${ONLINE?'<div class="mut">標 NPC 的是電腦宗門，不會主動頒布政策，但你的政策可以波及它們；標真人的才是真人玩家。</div>'
           :'<div class="mut">試玩版的其他宗門是 NPC，不會主動頒布政策；上線版才是真人互相影響。</div>'}
@@ -503,6 +648,10 @@ function bindGame(){
  $("issueBtn").onclick=issuePolicy;
  document.querySelectorAll("[data-repeal]").forEach(b=>b.onclick=()=>repeal(+b.dataset.repeal));
  document.querySelectorAll("[data-build]").forEach(b=>b.onclick=()=>build(+b.dataset.build));
+ document.querySelectorAll("[data-attack]").forEach(b=>b.onclick=()=>attack(b.dataset.attack,b));
+ document.querySelectorAll("[data-ally]").forEach(b=>b.onclick=()=>ally(b.dataset.ally,b));
+ document.querySelectorAll("[data-ally-accept]").forEach(b=>b.onclick=()=>allyRespond(b.dataset.allyAccept,true));
+ document.querySelectorAll("[data-ally-reject]").forEach(b=>b.onclick=()=>allyRespond(b.dataset.allyReject,false));
  const gb=$("genBuildingsBtn");if(gb)gb.onclick=()=>genBuildings(false);
  const rg=$("regenBtn");if(rg)rg.onclick=()=>genBuildings(true);
  const eb=$("exploreBtn");if(eb)eb.onclick=explore;
@@ -531,6 +680,13 @@ function updateCooldown(){
  const gate=policyGate(m,Date.now());
  cd.textContent=gate.ok?"可以頒布新政策":(gate.waitSec>0?"冷卻還剩 "+gate.waitSec+" 秒":gate.reason);
  if(!btn.dataset.busy)btn.disabled=!gate.ok;
+ const acd=$("attackCdText");
+ if(acd){
+  const wait=ATTACK_COOLDOWN_MS-(Date.now()-(m.lastAttackAt||0));
+  acd.textContent=(m.lastAttackAt&&wait>0)
+   ?"⚔️ 攻打冷卻中，還剩 "+Math.floor(wait/3600000)+" 小時 "+Math.ceil(wait%3600000/60000)+" 分鐘"
+   :"⚔️ 可以攻打宗門榜上的宗門（冷卻 4 小時）";
+ }
  const ecd=$("exploreCdText"),ebtn=$("exploreBtn");
  if(ecd&&ebtn){
   const eg=exploreGate(m,Date.now());
@@ -559,13 +715,15 @@ async function issuePolicy(){
     headline:String(j.headline).slice(0,80),story:String(j.story).slice(0,600),
     reaction:String(j.reaction||"").slice(0,120),self:selfDelta,target:targetDelta});
    lastResult={headline:j.headline,story:j.story,reaction:j.reaction,yield:d.yield,
-    appliedSelf:d.appliedSelf,appliedTarget:d.appliedTarget,targetSect:d.targetSect};
+    appliedSelf:d.appliedSelf,appliedTarget:d.appliedTarget,targetSect:d.targetSect,event:d.event};
   }else{
    const now=Date.now();
    const inc=applyIncome(trial.me,now);trial.me=inc.sect;
-   const r1=applyToSect(trial.me,selfDelta,false);
+   const ev=dailyEvent(now),evMatched=eventMatches(policy,ev);
+   const boosted=eventBoostSelfDelta(selfDelta,evMatched);
+   const r1=applyToSect(trial.me,boosted.delta,false);
    trial.me={...r1.sect,lastPolicyAt:now,
-    policies:[...trial.me.policies,{text:policy,at:now,yield:policyYield(selfDelta,buildingEffects(trial.me).policyYieldPct),lastYieldAt:now,yieldAcc:{}}]};
+    policies:[...trial.me.policies,{text:policy,at:now,yield:policyYield(boosted.delta,buildingEffects(trial.me).policyYieldPct),lastYieldAt:now,yieldAcc:{}}]};
    let appliedTarget=null;
    if(target){
     const idx=trial.npcs.findIndex(s=>s.sect===target.sect);
@@ -574,8 +732,9 @@ async function issuePolicy(){
    }
    trial.feed.unshift({headline:j.headline,sect:trial.me.sect,policy,at:now});
    trial.feed=trial.feed.slice(0,50);saveTrial();
-   lastResult={headline:j.headline,story:j.story,reaction:j.reaction,yield:policyYield(selfDelta,buildingEffects(trial.me).policyYieldPct),
-    appliedSelf:r1.applied,appliedTarget,targetSect:target?target.sect:null};
+   lastResult={headline:j.headline,story:j.story,reaction:j.reaction,yield:policyYield(boosted.delta,buildingEffects(trial.me).policyYieldPct),
+    appliedSelf:r1.applied,appliedTarget,targetSect:target?target.sect:null,
+    event:{name:ev.name,icon:ev.icon,matched:evMatched,doubled:boosted.doubled}};
   }
   draftPolicy="";
   if(ONLINE)await load();else render();
@@ -586,6 +745,70 @@ async function issuePolicy(){
  }
 }
 
+
+async function attack(targetId,btn){
+ const m=me();
+ const target=allSects().find(s=>(ONLINE?s.id:s.id)===targetId);
+ if(!target)return toast("找不到這個宗門");
+ const gate=attackGate(m,target,Date.now());
+ if(!gate.ok)return toast(gate.reason);
+ const pct=Math.round(attackChance(m.power,target.power)*100);
+ if(!confirm("攻打「"+target.sect+"」？勝率約 "+pct+"%。贏：搶對方 10% 靈石（上限 500）、聲望 +5。輸：折損約 5% 弟子、聲望 -3。攻打冷卻 4 小時。"))return;
+ if(btn){btn.disabled=true;btn.textContent="⚔️ 交戰中…";}
+ try{
+  if(ONLINE){
+   const d=await api("/api/attack",{targetId});
+   lastBattle=d.battle;await load();
+  }else{
+   const now=Date.now();
+   const inc=applyIncome(trial.me,now);trial.me=inc.sect;
+   const idx=trial.npcs.findIndex(s=>s.id===targetId);
+   const res=resolveAttack(trial.me,trial.npcs[idx],Math.random());
+   trial.me.lastAttackAt=now;
+   if(res.win){trial.npcs[idx].lingshi-=res.loot;trial.me.lingshi+=res.loot;}
+   else trial.me.disciples-=res.disciplesLost;
+   trial.me.fame+=res.attFame;trial.npcs[idx].fame+=res.defFame;
+   const headline=res.win
+    ?"⚔️ "+trial.me.sect+" 攻打 "+target.sect+" 大勝，搶得靈石 "+res.loot+"！"
+    :"⚔️ "+trial.me.sect+" 攻打 "+target.sect+" 敗退，折損弟子 "+res.disciplesLost+"。";
+   trial.feed.unshift({headline,sect:trial.me.sect,policy:"攻打"+target.sect,at:now});
+   trial.feed=trial.feed.slice(0,50);saveTrial();
+   lastBattle={...res,chancePct:Math.round(res.chance*100),targetSect:target.sect,headline};
+   render();
+  }
+  toast(lastBattle.win?"大勝！搶得靈石 "+lastBattle.loot:"敗退，折損弟子 "+lastBattle.disciplesLost);
+ }catch(e){toast(e.message);render();}
+}
+async function ally(targetId,btn){
+ const m=me();
+ const target=allSects().find(s=>(ONLINE?s.id:s.id)===targetId);
+ if(!target)return toast("找不到這個宗門");
+ const incoming=(m.allyRequests||[]).some(r=>r.fromId===targetId);
+ if(!incoming){
+  const gate=allyGate(m,target);
+  if(!gate.ok)return toast(gate.reason);
+ }
+ if(btn){btn.disabled=true;btn.textContent="🤝 送出中…";}
+ try{
+  if(ONLINE){
+   const d=await api("/api/ally",{targetId});
+   toast(d.message);await load();
+  }else{
+   trial.me.allies=trial.me.allies||[];
+   if(!trial.me.allies.includes(targetId))trial.me.allies.push(targetId);
+   trial.feed.unshift({headline:"🤝 "+trial.me.sect+" 與 "+target.sect+"（NPC）結為盟友，互不攻打！",
+    sect:trial.me.sect,policy:"結盟",at:Date.now()});
+   trial.feed=trial.feed.slice(0,50);saveTrial();render();
+   toast(target.sect+" 接受結盟，你們是盟友了！");
+  }
+ }catch(e){toast(e.message);render();}
+}
+async function allyRespond(fromId,accept){
+ try{
+  const d=await api("/api/ally-respond",{fromId,accept});
+  toast(d.message);await load();
+ }catch(e){toast(e.message);}
+}
 async function genBuildings(regen){
  const m=me();
  if(regen&&m.lingshi<BUILDING_REGEN_COST)return toast("靈石不足：重新生成需要 "+BUILDING_REGEN_COST+"，你只有 "+m.lingshi);
@@ -658,7 +881,7 @@ async function repeal(index){
  }catch(e){toast(e.message);}
 }
 function renderStart(){
- $("main").innerHTML=`
+ $("main").innerHTML=eventHtml()+`
  <div class="card"><h2>🌟 創立你的宗門</h2>
   <div class="mut">${ONLINE?"所有玩家在同一個修仙界：你的政策會影響真人宗門，他們的政策也會波及你。沒真人時有 13 家 NPC 宗門陪你玩（會標 NPC，不冒充真人）。"
    :"🧪 試玩版：其他 13 個宗門是《修仙百科》的 NPC 宗門，不會主動出招；你的政策由真 AI 裁定，存檔存在這支手機。"}</div>
@@ -675,7 +898,7 @@ function renderStart(){
  ${ONLINE&&online?.sects?.length?`<div class="card"><h2>🏆 修仙界宗門榜</h2>
   <div class="mut">真人玩家 ${countSects(online.sects).real} 家 · NPC 宗門 ${countSects(online.sects).npc} 家（沒人時陪你玩，真人來了照樣互相影響）</div>
   ${online.sects.slice().sort((a,b)=>b.fame-a.fame).map((s,i)=>
-   `<div class="sectRow"><span>${i+1}. <b>${esc(s.sect)}</b>（${esc(s.faction)}，${s.npc?"NPC":"真人"}）聲望 ${s.fame}</span></div>`).join("")}
+   `<div class="sectRow"><span>${i+1}. <b>${esc(s.sect)}</b>（${esc(s.faction)}，${s.npc?"NPC":"真人"}）👑${esc(sectLevel(s.fame).title)} 聲望 ${s.fame}</span></div>`).join("")}
  </div>`:""}`;
  $("createBtn").onclick=async()=>{
   const leader=$("leader").value.trim(),sect=$("sectName").value.trim(),faction=$("faction").value;

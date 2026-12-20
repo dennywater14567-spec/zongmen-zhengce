@@ -36,6 +36,7 @@ function seedNPCs(db:any){ // 冪等：已存在就保留現有數值，絕不�
   if(old){if(!old.npc){old.npc=true;changed=true;}continue;}
   db.users[id]={username:id,leader:"NPC 掌門",sect:a[0],faction:a[1],guest:false,npc:true,
    lingshi:a[2],disciples:a[3],power:a[4],fame:a[5],policies:[],pending:[],
+   allies:[],allyRequests:[],lastAttackAt:0,
    createdAt:0,lastPolicyAt:0,lastIncomeAt:Date.now()};changed=true;}
  return changed;
 }
@@ -79,6 +80,7 @@ function policyYield(delta:any,policyYieldPct?:number){
 }
 function applyPolicyYield(u:any,now:number){
  const total:any={lingshi:0,disciples:0,power:0,fame:0};
+ const levelMult=1+sectLevel(u.fame).bonusPct/100; // 宗門等級：政策靈石收益加成
  for(const p of u.policies||[]){
   if(!p.yield){p.yield={lingshi:36,disciples:0,power:0,fame:0};p.yieldV2=true;p.lastYieldAt=now;p.yieldAcc={};continue;}
   if(!p.lastYieldAt){p.lastYieldAt=now;continue;}
@@ -87,7 +89,7 @@ function applyPolicyYield(u:any,now:number){
   if(hours<=0)continue;
   p.yieldAcc=p.yieldAcc||{};
   for(const k of KEYS){
-   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0);
+   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0)*(k==="lingshi"?levelMult:1);
    const g=Math.floor(p.yieldAcc[k]);p.yieldAcc[k]-=g;
    u[k]=(u[k]||0)+g;total[k]+=g;
   }
@@ -160,12 +162,116 @@ function clampExplore(d:any){
   out[k]=Math.max(EXPLORE_CAPS[k][0],Math.min(EXPLORE_CAPS[k][1],v));}
  return out;
 }
+
+/*FEATURES-START*/
+// ===== 攻打與外交 / 每日世界事件 / 宗門等級稱號（前後端同一組數字）=====
+const LEVELS=[{fame:0,title:"無名小宗",bonusPct:0},{fame:200,title:"地方名門",bonusPct:10},
+ {fame:500,title:"一方霸主",bonusPct:20},{fame:1000,title:"修仙界巨擘",bonusPct:30},
+ {fame:2000,title:"仙朝",bonusPct:40}];
+function sectLevel(fame:any){
+ const f=+fame||0;let idx=0;
+ LEVELS.forEach((l,i)=>{if(f>=l.fame)idx=i;});
+ const cur=LEVELS[idx],next=LEVELS[idx+1]||null;
+ return {index:idx,title:cur.title,bonusPct:cur.bonusPct,
+  nextTitle:next?next.title:null,nextFame:next?next.fame:null,
+  fameToNext:next?next.fame-f:0};
+}
+function policyLingshiRate(sect:any){ // 含等級加成的政策靈石收益/小時
+ const mult=1+sectLevel(sect.fame).bonusPct/100;
+ return (sect.policies||[]).reduce((a:number,p:any)=>a+((p.yield&&p.yield.lingshi)||36)*mult,0);
+}
+function hourlyLingshi(sect:any){ // 畫面顯示的總收益/小時（被動+建築+政策含等級加成）
+ return Math.round(60+buildingEffects(sect).passiveBonus+buildingEffects(sect).lingshiYield
+  +policyLingshiRate(sect));
+}
+const WORLD_EVENTS=[
+ {name:"靈石礦脈出世",icon:"⛏️",desc:"深山靈石礦脈出世，各宗搶著開採",
+  hint:"政策提到礦脈、開採、靈石、靈脈",keywords:["礦","開採","靈石","靈脈","挖"]},
+ {name:"妖獸潮",icon:"🐗",desc:"妖獸潮衝擊山門，守山獵妖的宗門大出風頭",
+  hint:"政策提到妖獸、獵妖、守山、討伐",keywords:["妖獸","獸潮","獵妖","守山","護山","討伐","防禦","妖"]},
+ {name:"正魔大戰",icon:"⚔️",desc:"正魔兩道開戰，站隊結盟的宗門聲勢大漲",
+  hint:"政策提到正道、魔道、宣戰、結盟、征伐",keywords:["正道","魔道","宣戰","結盟","聯盟","征伐","攻打","戰"]},
+ {name:"秘境開啟",icon:"🗺️",desc:"上古秘境開啟，探險尋寶正是時候",
+  hint:"政策提到秘境、探險、尋寶、遺跡",keywords:["秘境","探險","尋寶","遺跡","洞府","探秘"]},
+ {name:"丹藥大會",icon:"💊",desc:"丹藥大會開幕，丹藥藥材價格翻倍",
+  hint:"政策提到丹藥、煉丹、藥材",keywords:["丹","藥","煉丹","藥材"]},
+ {name:"飛劍大賽",icon:"🗡️",desc:"飛劍大賽開打，劍修宗門萬眾矚目",
+  hint:"政策提到飛劍、劍術、演武、御劍",keywords:["飛劍","劍","演武","御劍","比劍"]},
+ {name:"天降祥瑞",icon:"🌈",desc:"天降祥瑞，廣收弟子、講道傳法最得人心",
+  hint:"政策提到招募、收徒、弟子、講道、慶典",keywords:["祥瑞","祭天","祈福","慶典","招募","收徒","廣收","弟子","講道","傳道"]},
+ {name:"商隊雲集",icon:"🏪",desc:"各路商隊雲集坊市，做生意收費的宗門賺翻了",
+  hint:"政策提到商貿、通商、坊市、快遞、租賃、收費",keywords:["商","貿易","通商","坊市","快遞","運費","收費","租賃","出租","票號","匯兌","賣","買"]}];
+function taipeiDateStr(now:any){
+ return new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Taipei",
+  year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(now));
+}
+function dailyEvent(now:any){ // 依台北日期 deterministic 輪替，8 天一輪
+ const ds=taipeiDateStr(now),parts=ds.split("-").map(Number);
+ const days=Math.floor(Date.UTC(parts[0],parts[1]-1,parts[2])/86400000);
+ return {...WORLD_EVENTS[((days%8)+8)%8],date:ds};
+}
+function eventMatches(policy:any,ev:any){
+ const t=String(policy||"");
+ return !!ev&&ev.keywords.some((k:string)=>t.includes(k));
+}
+function eventBoostSelfDelta(delta:any,matched:any){ // 命中事件：靈石收益加倍，仍受既有上限 400 夾限
+ const out:any={...delta};let doubled=false;
+ if(matched&&out.lingshi>0){
+  const nv=Math.min(CAPS.self.lingshi[1],out.lingshi*2);
+  doubled=nv>out.lingshi;out.lingshi=nv;
+ }
+ return {delta:out,doubled};
+}
+const ATTACK_COOLDOWN_MS=14400000,ALLY_NPC_FAME=100;
+function attackChance(attPower:any,defPower:any){ // 戰力326打550約三成、打100約八成七
+ const a=Math.max(10,+attPower||10),d=Math.max(10,+defPower||10);
+ const p=Math.pow(a,1.62)/(Math.pow(a,1.62)+Math.pow(d,1.62));
+ return Math.max(0.05,Math.min(0.95,p));
+}
+function resolveAttack(att:any,def:any,roll:any){
+ const chance=attackChance(att.power,def.power),win=roll<chance;
+ const loot=win?Math.min(500,Math.floor(Math.max(0,def.lingshi)*0.10)):0;
+ let disciplesLost=0;
+ if(!win){
+  disciplesLost=Math.max(2,Math.min(20,Math.round((att.disciples||0)*0.05)));
+  disciplesLost=Math.min(disciplesLost,Math.max(0,(att.disciples||0)-5)); // 不打到歸零
+ }
+ return {win,chance,loot,disciplesLost,attFame:win?5:-3,defFame:win?-5:3};
+}
+function attackGate(me:any,target:any,now:any){
+ if(!target)return {ok:false,reason:"找不到這個宗門"};
+ const myId=me.id||me.username,tgId=target.id||target.username;
+ if(target===me||(myId&&tgId&&myId===tgId))return {ok:false,reason:"不能攻打自己的宗門"};
+ if((me.allies||[]).includes(tgId))return {ok:false,reason:"盟友不能攻打"};
+ if(!target.npc&&target.createdAt&&now-target.createdAt<SHIELD_MS)
+  return {ok:false,reason:"新手護盾中（創立24小時內不能被打）"};
+ const wait=ATTACK_COOLDOWN_MS-(now-(me.lastAttackAt||0));
+ if(me.lastAttackAt&&wait>0)
+  return {ok:false,reason:"攻打冷卻中，還剩 "+Math.ceil(wait/60000)+" 分鐘",waitSec:Math.ceil(wait/1000)};
+ return {ok:true,reason:""};
+}
+function allyGate(me:any,target:any){
+ if(!target)return {ok:false,reason:"找不到這個宗門"};
+ const myId=me.id||me.username,tgId=target.id||target.username;
+ if(target===me||(myId&&tgId&&myId===tgId))return {ok:false,reason:"不能跟自己結盟"};
+ if((me.allies||[]).includes(tgId))return {ok:false,reason:"已經是盟友了"};
+ if(target.npc&&(me.fame||0)<ALLY_NPC_FAME)
+  return {ok:false,reason:"聲望要 "+ALLY_NPC_FAME+" 才能與 NPC 結盟（你目前 "+(me.fame||0)+"）"};
+ const reqFrom=target.allyRequestsFrom||(target.allyRequests||[]).map((r:any)=>r.fromId);
+ if(reqFrom.includes(myId))return {ok:false,reason:"已送出結盟申請，等對方回覆"};
+ return {ok:true,reason:""};
+}
+/*FEATURES-END*/
+
 function pub(u:any){
  return {id:u.username,leader:u.leader,sect:u.sect,faction:u.faction,guest:!!u.guest,npc:!!u.npc,
   lingshi:u.lingshi,disciples:u.disciples,power:u.power,fame:u.fame,
-  policies:u.policies,createdAt:u.createdAt,shield:!u.npc&&Date.now()-u.createdAt<SHIELD_MS};
+  policies:u.policies,createdAt:u.createdAt,shield:!u.npc&&Date.now()-u.createdAt<SHIELD_MS,
+  title:sectLevel(u.fame).title,levelBonusPct:sectLevel(u.fame).bonusPct,
+  allies:u.allies||[],allyRequestsFrom:(u.allyRequests||[]).map((r:any)=>r.fromId)};
 }
-function pubMe(u:any){return {...pub(u),pending:u.pending,lastPolicyAt:u.lastPolicyAt,buildings:u.buildings||[],lastExploreAt:u.lastExploreAt||0};}
+function pubMe(u:any){return {...pub(u),pending:u.pending,lastPolicyAt:u.lastPolicyAt,buildings:u.buildings||[],lastExploreAt:u.lastExploreAt||0,
+ level:sectLevel(u.fame),allyRequests:u.allyRequests||[],lastAttackAt:u.lastAttackAt||0};}
 function send(code:number,obj:any){return new Response(JSON.stringify(obj),{status:code,headers:{...CORS,"Content-Type":"application/json"}})}
 Deno.serve(async(req)=>{
  if(req.method==="OPTIONS")return new Response(null,{headers:CORS});
@@ -180,7 +286,8 @@ Deno.serve(async(req)=>{
   const u:any={username,leader:String(leader).slice(0,12),sect:String(sect).slice(0,12),
    faction:["正道","魔道","中立"].includes(faction)?faction:"中立",guest:!!guest,npc:false,
    lingshi:1000,disciples:50,power:100,fame:0,policies:[],pending:[],
-   buildings:[],createdAt:now,lastPolicyAt:0,lastIncomeAt:now,lastExploreAt:0};
+   buildings:[],allies:[],allyRequests:[],lastAttackAt:0,
+   createdAt:now,lastPolicyAt:0,lastIncomeAt:now,lastExploreAt:0};
   db.users[username]=u;
   db.feed.unshift({headline:`🌟 ${u.sect} 創立，掌門 ${u.leader}（${u.faction}）踏入修仙界！`,
    sect:u.sect,policy:"創立宗門",at:now});
@@ -207,7 +314,7 @@ Deno.serve(async(req)=>{
     sects:all.map((u:any)=>pub(u)),
     realPlayers:all.filter((u:any)=>!u.npc).length,
     npcSects:all.filter((u:any)=>u.npc).length,
-    feed:db.feed.slice(0,50),chat:db.chat.slice(-60)});
+    feed:db.feed.slice(0,50),chat:db.chat.slice(-60),event:dailyEvent(Date.now())});
   }
   if(path==="/api/guest"){
    if(!body.leader||!body.sect)return send(400,{error:"先填掌門名和宗門名"});
@@ -236,6 +343,9 @@ Deno.serve(async(req)=>{
    const old=me.username;delete db.users[old];me.username=c.un;me.guest=false;
    me.salt=rand(8);me.pass=await sha256(me.salt+body.password);db.users[c.un]=me;
    for(const k in db.sessions)if(db.sessions[k]===old)db.sessions[k]=c.un;
+   for(const k in db.users){const u=db.users[k];
+    if(u.allies)u.allies=u.allies.map((a:any)=>a===old?c.un:a);
+    if(u.allyRequests)for(const r of u.allyRequests)if(r.fromId===old)r.fromId=c.un;}
    await saveDb(db);return send(200,{me:pubMe(me)});
   }
   if(path==="/api/policy"){
@@ -252,7 +362,9 @@ Deno.serve(async(req)=>{
     if(!target||target===me)return send(400,{error:"找不到這個宗門"});
    }
    applyIncome(me,now);
-   const appliedSelf=applyDelta(me,clampDelta(body.self,"self"),false);
+   const ev=dailyEvent(now),evMatched=eventMatches(policy,ev);
+   const boosted=eventBoostSelfDelta(clampDelta(body.self,"self"),evMatched);
+   const appliedSelf=applyDelta(me,boosted.delta,false);
    let appliedTarget=null;
    if(target){
     if(!target.npc)applyIncome(target,now); // NPC 無被動收入
@@ -271,7 +383,8 @@ Deno.serve(async(req)=>{
    db.feed=db.feed.slice(0,100);
    await saveDb(db);
    return send(200,{me:pubMe(me),appliedSelf,appliedTarget,yield:yld,
-    targetSect:target?target.sect:null});
+    targetSect:target?target.sect:null,
+    event:{name:ev.name,icon:ev.icon,matched:evMatched,doubled:boosted.doubled}});
   }
 
   if(path==="/api/buildings"){
@@ -326,6 +439,98 @@ Deno.serve(async(req)=>{
    db.chat.push({who:me.leader,sect:me.sect,text,at:Date.now()});
    db.chat=db.chat.slice(-200);
    await saveDb(db);return send(200,{ok:true});
+  }
+
+  if(path==="/api/attack"){
+   const now=Date.now();
+   const target=db.users[String(body.targetId||"")];
+   if(!target)return send(400,{error:"找不到這個宗門"});
+   me.allies??=[];target.allies??=[];
+   const gate=attackGate({...me,id:me.username},{...target,id:target.username},now);
+   if(!gate.ok)return send(400,{error:gate.reason});
+   applyIncome(me,now);
+   if(!target.npc)applyIncome(target,now); // NPC 無被動收入
+   const res=resolveAttack(me,target,Math.random());
+   me.lastAttackAt=now; // 先進冷卻：重送請求不能重複搶錢
+   if(res.win){target.lingshi-=res.loot;me.lingshi+=res.loot;}
+   else me.disciples-=res.disciplesLost;
+   me.fame+=res.attFame;target.fame+=res.defFame;
+   const headline=res.win
+    ?`⚔️ ${me.sect} 攻打 ${target.sect} 大勝，搶得靈石 ${res.loot}！`
+    :`⚔️ ${me.sect} 攻打 ${target.sect} 敗退，折損弟子 ${res.disciplesLost}。`;
+   db.feed.unshift({headline,sect:me.sect,policy:"攻打"+target.sect,at:now});
+   db.feed=db.feed.slice(0,100);
+   if(!target.npc){
+    target.pending.push(res.win
+     ?`⚔️ ${me.sect} 掌門 ${me.leader} 攻打你的宗門，搶走靈石 ${res.loot}。你可以攻打回去或頒布政策反制。`
+     :`⚔️ ${me.sect} 掌門 ${me.leader} 攻打你的宗門，被你的弟子擊退了！`);
+    target.pending=target.pending.slice(-20);
+   }
+   await saveDb(db);
+   return send(200,{me:pubMe(me),battle:{...res,chancePct:Math.round(res.chance*100),
+    targetSect:target.sect,headline}});
+  }
+  if(path==="/api/ally"){
+   const now=Date.now();
+   const target=db.users[String(body.targetId||"")];
+   if(!target)return send(400,{error:"找不到這個宗門"});
+   me.allies??=[];target.allies??=[];me.allyRequests??=[];target.allyRequests??=[];
+   // 對方先申請過我：按結盟視同接受
+   const incoming=me.allyRequests.findIndex((r:any)=>r.fromId===target.username);
+   if(incoming>=0&&!target.npc){
+    me.allyRequests.splice(incoming,1);
+    if(!me.allies.includes(target.username))me.allies.push(target.username);
+    if(!target.allies.includes(me.username))target.allies.push(me.username);
+    db.feed.unshift({headline:`🤝 ${me.sect} 與 ${target.sect} 結為盟友，互不攻打！`,
+     sect:me.sect,policy:"結盟",at:now});
+    db.feed=db.feed.slice(0,100);
+    target.pending.push(`🤝 ${me.sect} 掌門 ${me.leader} 接受了你的結盟申請，你們是盟友了。`);
+    target.pending=target.pending.slice(-20);
+    await saveDb(db);
+    return send(200,{me:pubMe(me),allied:true,message:"已與 "+target.sect+" 結為盟友！"});
+   }
+   const gate=allyGate({...me,id:me.username},{...target,id:target.username});
+   if(!gate.ok)return send(400,{error:gate.reason});
+   if(target.npc){ // NPC：聲望>=100 自動接受（gate 已擋不足者）
+    if(!me.allies.includes(target.username))me.allies.push(target.username);
+    if(!target.allies.includes(me.username))target.allies.push(me.username);
+    db.feed.unshift({headline:`🤝 ${me.sect} 與 ${target.sect}（NPC）結為盟友，互不攻打！`,
+     sect:me.sect,policy:"結盟",at:now});
+    db.feed=db.feed.slice(0,100);
+    await saveDb(db);
+    return send(200,{me:pubMe(me),allied:true,message:target.sect+" 接受結盟，你們是盟友了！"});
+   }
+   target.allyRequests.push({fromId:me.username,fromSect:me.sect,fromLeader:me.leader,at:now});
+   target.pending.push(`🤝 ${me.sect} 掌門 ${me.leader} 向你提出結盟申請，登入後可在宗門頁接受或拒絕。`);
+   target.pending=target.pending.slice(-20);
+   await saveDb(db);
+   return send(200,{me:pubMe(me),pending:true,
+    message:"已向 "+target.sect+" 送出結盟申請，等對方掌門回覆。"});
+  }
+  if(path==="/api/ally-respond"){
+   const now=Date.now();
+   me.allies??=[];me.allyRequests??=[];
+   const fromId=String(body.fromId||"");
+   const idx=me.allyRequests.findIndex((r:any)=>r.fromId===fromId);
+   if(idx<0)return send(400,{error:"找不到這份結盟申請"});
+   const req=me.allyRequests.splice(idx,1)[0];
+   const other=db.users[fromId];
+   if(body.accept&&other){
+    other.allies??=[];
+    if(!me.allies.includes(fromId))me.allies.push(fromId);
+    if(!other.allies.includes(me.username))other.allies.push(me.username);
+    db.feed.unshift({headline:`🤝 ${me.sect} 與 ${other.sect} 結為盟友，互不攻打！`,
+     sect:me.sect,policy:"結盟",at:now});
+    db.feed=db.feed.slice(0,100);
+    if(!other.npc){other.pending.push(`🤝 ${me.sect} 掌門 ${me.leader} 接受了你的結盟申請，你們是盟友了。`);
+     other.pending=other.pending.slice(-20);}
+    await saveDb(db);
+    return send(200,{me:pubMe(me),allied:true,message:"已與 "+other.sect+" 結為盟友！"});
+   }
+   if(other&&!other.npc){other.pending.push(`🤝 ${me.sect} 掌門 ${me.leader} 婉拒了你的結盟申請。`);
+    other.pending=other.pending.slice(-20);}
+   await saveDb(db);
+   return send(200,{me:pubMe(me),allied:false,message:"已拒絕 "+req.fromSect+" 的結盟申請。"});
   }
   return send(404,{error:"unknown"});
  }catch(e){return send(500,{error:"伺服器錯誤"})}

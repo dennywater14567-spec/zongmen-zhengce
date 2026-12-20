@@ -36,6 +36,7 @@ function seedNPCs(db:any){ // 冪等：已存在就保留現有數值，絕不�
   if(old){if(!old.npc){old.npc=true;changed=true;}continue;}
   db.users[id]={username:id,leader:"NPC 掌門",sect:a[0],faction:a[1],guest:false,npc:true,
    lingshi:a[2],disciples:a[3],power:a[4],fame:a[5],policies:[],pending:[],
+   allies:[],allyRequests:[],lastAttackAt:0,
    createdAt:0,lastPolicyAt:0,lastIncomeAt:Date.now()};changed=true;}
  return changed;
 }
@@ -53,4 +54,15 @@ function applyDelta(u:any,delta:any,shield:boolean){
   if(shield&&v<0)v=Math.trunc(v/2); // 新手護盾：負面效果減半
   const nv=Math.max(FLOORS[k],(u[k]||0)+v);
   applied[k]=nv-(u[k]||0);u[k]=nv;
+ }
+ return applied;
+}
+function applyIncome(u:any,now:number){
+ let total=0;const rate=60+buildingEffects(u).passiveBonus;
+ if(!u.lastIncomeAt)u.lastIncomeAt=now;
+ else{
+  const elapsed=now-u.lastIncomeAt;
+  if(elapsed>=259200000){u.lingshi+=rate*72;u.lastIncomeAt=now;total+=rate*72;}
+  else if(elapsed>0){const gain=Math.floor(elapsed/3600000*rate);
+   u.lingshi+=gain;u.lastIncomeAt+=gain*3600000/rate;total+=gain;}
  }
