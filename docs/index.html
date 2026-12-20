@@ -39,7 +39,7 @@ const CAPS={self:{lingshi:[-250,400],disciples:[-10,30],power:[-15,40],fame:[-15
             target:{lingshi:[-120,200],disciples:[-8,15],power:[-12,20],fame:[-12,20]}};
 const FLOORS={lingshi:0,disciples:5,power:10,fame:-Infinity};
 const KEYS=["lingshi","disciples","power","fame"];
-const MAX_POLICIES=3,COOLDOWN_MS=30000,POLICY_MAX=80,SHIELD_MS=86400000;
+const COOLDOWN_MS=30000,POLICY_MAX=80,SHIELD_MS=86400000;
 const NPC_SECTS=[
  ["玄天宗","正道",8000,800,900,500],["金剛寺","正道",5000,600,800,420],
  ["百花谷","正道",6000,500,650,450],["御獸宗","正道",4500,550,750,380],
@@ -56,7 +56,7 @@ function newSect(leader,sect,faction,now){
   lingshi:START.lingshi,disciples:START.disciples,power:START.power,fame:START.fame,
   policies:[],pending:[],buildings:[],allies:[],allyRequests:[],lastAttackAt:0,
   createdAt:now,lastPolicyAt:0,lastIncomeAt:now,lastExploreAt:0};
- ensureGrind(u,now);return u;
+ ensureGrind(u,now);ensureSlots(u);return u;
 }
 function clampDelta(d,kind){
  const caps=CAPS[kind],out={};
@@ -89,6 +89,7 @@ function applyIncome(sect,now){
  const {gain,nextLastAt}=passiveGain(sect.lastIncomeAt,now,rate);
  const next={...sect,lingshi:sect.lingshi+gain,lastIncomeAt:nextLastAt,
   policies:(sect.policies||[]).map(p=>({...p,yieldAcc:{...(p.yieldAcc||{})}})),
+  decrees:(sect.decrees||[]).map(p=>({...p,yieldAcc:{...(p.yieldAcc||{})}})),
   buildings:(sect.buildings||[]).map(b=>({...b,yieldAcc:{...(b.yieldAcc||{})}}))};
  const yg=applyPolicyYield(next,now);
  const bg=applyBuildingYield(next,now);
@@ -106,21 +107,25 @@ function policyYield(delta,policyYieldPct){
 }
 function applyPolicyYield(sect,now){
  const total={lingshi:0,disciples:0,power:0,fame:0};
- const levelMult=1+sectLevel(sect.fame).bonusPct/100; // 宗門等級：政策靈石收益加成
- for(const p of sect.policies||[]){
-  if(!p.yield){p.yield={lingshi:36,disciples:0,power:0,fame:0};p.yieldV2=true;p.lastYieldAt=now;p.yieldAcc={};continue;}
-  if(!p.lastYieldAt){p.lastYieldAt=now;continue;}
+ const levelMult=1+sectLevel(sect.fame).bonusPct/100; // 宗門等級：政策靈石收益加成（疊在位序倍率之上）
+ const settle=(p,rate,endAt)=>{
+  if(!p.yield){p.yield={lingshi:36,disciples:0,power:0,fame:0};p.yieldV2=true;p.lastYieldAt=now;p.yieldAcc={};return;}
+  if(!p.lastYieldAt){p.lastYieldAt=now;return;}
   if(p.yield&&p.yield.lingshi===12&&!p.yieldV2){p.yield.lingshi=36;p.yieldV2=true;} // 舊收益自動變3倍
-  const hours=Math.min(72,(now-p.lastYieldAt)/3600000); // 最多累積 72 小時
-  if(hours<=0)continue;
+  const until=Math.min(now,endAt||now);
+  const hours=Math.min(72,(until-p.lastYieldAt)/3600000); // 最多累積 72 小時；詔令只算到到期時刻
+  if(hours<=0){if(endAt&&now>=endAt)p.lastYieldAt=endAt;return;}
   p.yieldAcc=p.yieldAcc||{};
   for(const k of KEYS){
-   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0)*(k==="lingshi"?levelMult:1);
+   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0)*rate*(k==="lingshi"?levelMult:1);
    const g=Math.floor(p.yieldAcc[k]);p.yieldAcc[k]-=g;
    sect[k]=(sect[k]||0)+g;total[k]+=g;
   }
-  p.lastYieldAt=now;
- }
+  p.lastYieldAt=until;
+ };
+ (sect.policies||[]).forEach((p,i)=>settle(p,slotRateForIndex(i),null)); // 主政策依位序倍率
+ for(const d of sect.decrees||[])settle(d,DECREE_RATE,d.expiresAt||now); // 詔令五成、到期止算
+ if(sect.decrees)sect.decrees=sect.decrees.filter(d=>!d.expiresAt||d.expiresAt>now); // 到期自動移除
  return total;
 }
 function yieldText(y){
@@ -129,17 +134,41 @@ function yieldText(y){
  const parts=KEYS.filter(k=>y[k]>0).map(k=>names[k]+" +"+y[k]);
  return parts.length?"每小時 "+parts.join("、"):"";
 }
-function policyGate(me,now){
- if((me.policies||[]).length>=MAX_POLICIES)
-  return {ok:false,reason:"同時最多生效 "+MAX_POLICIES+" 條政策，先廢止一條",waitSec:0};
+function policyGate(me,now,kind){
+ kind=kind==="decree"?"decree":"main";
+ if(kind==="decree"){
+  if(activeDecrees(me,now).length>=MAX_DECREES)
+   return {ok:false,reason:"臨時詔令已滿 "+MAX_DECREES+" 條，等到期或先廢止一條",waitSec:0};
+  const wait=DECREE_COOLDOWN_MS-(now-(me.lastDecreeAt||0));
+  if(me.lastDecreeAt&&wait>0)return {ok:false,reason:"詔令冷卻中",waitSec:Math.ceil(wait/1000)};
+  return {ok:true,reason:"",waitSec:0};
+ }
+ const slots=policySlots(me);
+ if((me.policies||[]).length>=slots.total){
+  const hints=[];
+  if(slots.nextTitle)hints.push("聲望再 "+slots.fameToNext+" 升「"+slots.nextTitle+"」+1位");
+  if(slots.councilLevel<3)hints.push("議事堂蓋到3級+1位（目前"+slots.councilLevel+"級）");
+  else if(slots.councilLevel<5)hints.push("議事堂蓋到5級再+1位（目前"+slots.councilLevel+"級）");
+  return {ok:false,waitSec:0,reason:"主政策已滿 "+slots.total+" 條（等級"+slots.levelSlots+"+建築"+slots.buildingSlots+"），先廢止一條"+
+   (hints.length?"，或"+hints.join("、"):"")};
+ }
  const wait=effectiveCooldownMs(me)-(now-(me.lastPolicyAt||0));
  if(wait>0)return {ok:false,reason:"政策冷卻中",waitSec:Math.ceil(wait/1000)};
  return {ok:true,reason:"",waitSec:0};
 }
-function repealPolicy(me,index){
- if(index<0||index>=(me.policies||[]).length)return null;
- const policies=me.policies.slice();const removed=policies.splice(index,1)[0];
- return {me:{...me,policies},removed};
+function repealPolicy(me,index,kind){
+ const key=kind==="decree"?"decrees":"policies";
+ if(index<0||index>=(me[key]||[]).length)return null;
+ const list=me[key].slice();const removed=list.splice(index,1)[0];
+ return {me:{...me,[key]:list},removed};
+}
+function effectiveYieldText(p,rate,bonusPct){ // 顯示實際每小時：倍率 x（靈石再 x 等級加成）
+ if(!p||!p.yield)return "";
+ const names={lingshi:"靈石",disciples:"弟子",power:"戰力",fame:"聲望"};
+ const parts=KEYS.filter(k=>p.yield[k]>0).map(k=>{
+  const v=p.yield[k]*rate*(k==="lingshi"?(1+(bonusPct||0)/100):1);
+  return names[k]+" +"+(Math.round(v*10)/10);});
+ return parts.length?"每小時 "+parts.join("、"):"";
 }
 
 // ===== 宗門建設：建築由真 AI 依宗門風格生成10樣，功能種類由系統固定、數值夾限 =====
@@ -216,6 +245,7 @@ function applyBuildingYield(sect,now){
  return total;
 }
 function buildingEffectText(b){
+ if(b.kind==="policySlots")return "主政策位 +"+councilSlots({buildings:[b]})+"（3級+1、5級再+1，目前 "+(b.level||0)+" 級）";
  const k=BUILDING_KINDS[b.kind];if(!k)return "";
  const lv=Math.max(1,b.level||0);
  return k.label+" +"+(b.value*lv)+" "+k.unit+(b.level>0?"（目前 "+b.level+" 級）":"（每級 +"+b.value+"）");
@@ -337,6 +367,7 @@ function parseTrial(json){
  s.feed=Array.isArray(s.feed)?s.feed:[];
  s.me.policies=s.me.policies||[];s.me.pending=s.me.pending||[];s.me.buildings=s.me.buildings||[];s.me.lastExploreAt=s.me.lastExploreAt||0;
  s.me.allies=s.me.allies||[];s.me.allyRequests=s.me.allyRequests||[];s.me.lastAttackAt=s.me.lastAttackAt||0;
+ ensureSlots(s.me);
  ensureGrind(s.me,s.me.quests?(s.me.quests.checkedAt||Date.now()):(s.me.createdAt||Date.now()));
  return s;
 }
@@ -353,13 +384,15 @@ function sectLevel(fame){
   nextTitle:next?next.title:null,nextFame:next?next.fame:null,
   fameToNext:next?next.fame-f:0};
 }
-function policyLingshiRate(sect){ // 含等級加成的政策靈石收益/小時
+function policyLingshiRate(sect,now){ // 政策靈石收益/小時：位序倍率（詔令五成）x 等級加成，與後端結算一致
  const mult=1+sectLevel(sect.fame).bonusPct/100;
- return (sect.policies||[]).reduce((a,p)=>a+((p.yield&&p.yield.lingshi)||36)*mult,0);
+ const main=(sect.policies||[]).reduce((a,p,i)=>a+((p.yield&&p.yield.lingshi)||36)*slotRateForIndex(i)*mult,0);
+ const decree=activeDecrees(sect,now||Date.now()).reduce((a,p)=>a+((p.yield&&p.yield.lingshi)||0)*DECREE_RATE*mult,0);
+ return main+decree;
 }
-function hourlyLingshi(sect){ // 畫面顯示的總收益/小時（被動+建築+政策含等級加成）
+function hourlyLingshi(sect,now){ // 畫面顯示的總收益/小時（被動+建築+政策含等級加成）
  return Math.round(60+buildingEffects(sect).passiveBonus+buildingEffects(sect).lingshiYield
-  +policyLingshiRate(sect));
+  +policyLingshiRate(sect,now));
 }
 const WORLD_EVENTS=[
  {name:"靈石礦脈出世",icon:"⛏️",desc:"深山靈石礦脈出世，各宗搶著開採",
@@ -700,6 +733,49 @@ function rewardText(r){
  return parts.join("、");
 }
 /*GRIND-END*/
+/*SLOT-START*/
+// ===== 政策位擴充：等級解鎖 + 議事堂建築 + 臨時詔令（前後端同一組數字）=====
+// 主政策上限 = 等級位（無名小宗3→地方名門4→一方霸主5→巨擘6→仙朝7）+ 議事堂位（3級+1、5級+2）
+// 收益倍率依現行排序位置：第1-3條100%、第4條80%、第5條70%、第6條起60%（即時正收益與每小時收益同倍率，代價不打折）
+// 臨時詔令：主政策外2位、生效24小時、收益五成；事件先加倍再五成（命中=回到100%），等級加成另外疊在靈石收益上
+const BASE_POLICY_SLOTS=3,MAX_DECREES=2,DECREE_MS=86400000,DECREE_RATE=0.5,DECREE_COOLDOWN_MS=30000;
+const COUNCIL_COST=600;
+function slotRateForIndex(i){return i<3?1:i===3?0.8:i===4?0.7:0.6;}
+function councilBuilding(sect){return (sect.buildings||[]).find(b=>b.kind==="policySlots")||null;}
+function councilSlots(sect){const b=councilBuilding(sect);const lv=b?(b.level||0):0;
+ return lv>=5?2:lv>=3?1:0;}
+function policySlots(sect){
+ const lv=sectLevel(sect.fame),levelSlots=BASE_POLICY_SLOTS+lv.index;
+ const buildingSlots=councilSlots(sect),cb=councilBuilding(sect);
+ return {levelSlots,buildingSlots,total:levelSlots+buildingSlots,decreeMax:MAX_DECREES,
+  councilLevel:cb?(cb.level||0):0,title:lv.title,nextTitle:lv.nextTitle,fameToNext:lv.fameToNext};
+}
+function ensureSlots(u){ // 舊宗門補詔令欄位與議事堂（冪等，不動既有建築與政策）
+ if(!Array.isArray(u.decrees))u.decrees=[];
+ if(u.lastDecreeAt==null)u.lastDecreeAt=0;
+ if(!councilBuilding(u)){
+  const name=u.faction==="魔道"?"魔議殿":u.faction==="正道"?"議事堂":"議事廳";
+  u.buildings=u.buildings||[];
+  u.buildings.push({name,desc:"宗門議事之所，蓋到3級主政策位+1、5級再+1",
+   kind:"policySlots",value:1,cost:COUNCIL_COST,level:0,lastYieldAt:0,yieldAcc:{}});
+ }
+ return u;
+}
+function activeDecrees(sect,now){
+ return (sect.decrees||[]).filter(d=>!d.expiresAt||d.expiresAt>now);
+}
+function scaleSelfDelta(delta,rate){ // 正收益打折、代價不打折
+ const out={};
+ for(const k of KEYS){const v=(delta&&delta[k])||0;out[k]=v>0?Math.round(v*rate):v;}
+ return out;
+}
+function scaleTargetDelta(delta,rate){ // 對對方的影響整體依倍率（往零縮）
+ const out={};
+ for(const k of KEYS)out[k]=Math.round(((delta&&delta[k])||0)*rate);
+ return out;
+}
+/*SLOT-END*/
+
 /*ENGINE-END*/
 
 // ===== 前端 =====
@@ -712,7 +788,7 @@ let online=null;       // 線上版 {me,sects,feed,chat}
 let lastResult=null;   // 最近一次裁定結果（顯示用）
 let lastExplore=null;  // 最近一次秘境探險結果
 let lastBattle=null;let lastHunt=null;   // 最近一次攻打結果
-let draftPolicy="",draftTarget="",draftChat=""; // 輸入草稿，重繪不遺失
+let draftPolicy="",draftTarget="",draftChat="",draftKind="main"; // 輸入草稿，重繪不遺失
 function toast(m){const t=$("toast");t.textContent=m;t.style.display="block";setTimeout(()=>t.style.display="none",4000);}
 function fmtTime(at){return new Date(at).toLocaleString("zh-TW",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});}
 function deltaHtml(label,d){
@@ -896,6 +972,13 @@ function render(){
    <button class="act" id="claimBtn">綁定帳號</button></div>`:""}
  </div>
  <div class="card"><h2>📜 頒布掌門令</h2>
+  <div class="mut">主政策 ${(m.policies||[]).length}/${policySlots(m).total} 條（等級 ${policySlots(m).levelSlots} 位＋議事堂 ${policySlots(m).buildingSlots} 位）· 臨時詔令 ${activeDecrees(m,Date.now()).length}/${MAX_DECREES} 條</div>
+  <div class="mut">主政策收益倍率依位序：第1–3條 100%、第4條 80%、第5條 70%、第6條起 60%（代價不打折）。臨時詔令生效 24 小時、收益五成，命中今日事件先加倍再五成＝回到 100%。</div>
+  <label>頒布種類</label>
+  <select id="kindSel">
+   <option value="main" ${draftKind==="main"?"selected":""}>📜 主政策（長期生效，佔主政策位）</option>
+   <option value="decree" ${draftKind==="decree"?"selected":""}>⏳ 臨時詔令（24 小時後失效，收益五成，獨立冷卻 30 秒）</option>
+  </select>
   <label>政策針對誰？</label>
   <select id="targetSel">
    <option value="">🌍 全修仙界（不針對特定宗門）</option>
@@ -906,8 +989,8 @@ function render(){
   <textarea id="policyInput" rows="3" maxlength="${POLICY_MAX}"
    placeholder="用你自己的話寫一條政策，例如：高薪挖角隔壁宗門的築基弟子">${esc(draftPolicy)}</textarea>
   <div class="mut"><span id="charCount">${draftPolicy.length}</span>/${POLICY_MAX} 字 ·
-   現行政策 ${(m.policies||[]).length}/${MAX_POLICIES} 條 · <span id="cdText"></span></div>
-  <button class="act" id="issueBtn">🤖 頒布政策，請 AI 裁定</button>
+   <span id="slotText"></span> · <span id="cdText"></span></div>
+  <button class="act" id="issueBtn">🤖 頒布，請 AI 裁定</button>
   <div class="mut">AI 裁定約需 10–25 秒。合理政策大多會成功、收益大於代價；只有離譜許願或招惹太強的宗門才容易受挫。不能直接弄垮別人，只能間接影響。</div>
   <div class="mut">${esc(todayEvent().icon)} 今日事件「${esc(todayEvent().name)}」：政策${esc(todayEvent().hint)}，靈石收益加倍（受上限夾限）。</div>
  </div>
@@ -917,25 +1000,34 @@ function render(){
   ${deltaHtml("你的宗門",lastResult.appliedSelf)}
   ${lastResult.targetSect?deltaHtml(lastResult.targetSect,lastResult.appliedTarget):""}
   ${lastResult.event?`<div class="mut">${esc(lastResult.event.icon||"🌍")} 今日事件「${esc(lastResult.event.name)}」：${lastResult.event.matched?(lastResult.event.doubled?"命中！靈石收益已加倍（受上限夾限）":"命中，但靈石已達上限、加倍被夾限"):"這條政策沒命中事件主題，收益正常"}</div>`:""}
-  ${lastResult.yield&&yieldText(lastResult.yield)?`<div class="mut">⏳ 這條政策生效期間持續收益：${yieldText(lastResult.yield)}（最多累積 72 小時，廢止就停）</div>`:""}
+  ${lastResult.yield?`<div class="mut">⏳ ${lastResult.kind==="decree"?"臨時詔令（24 小時、收益五成）":"主政策"}收益倍率 ${Math.round((lastResult.rate||1)*100)}%：${effectiveYieldText({yield:lastResult.yield},lastResult.rate||1,lv.bonusPct)||"無持續收益"}（廢止就停）</div>`:""}
   ${lastResult.reaction?`<div class="mut">💬 ${esc(lastResult.reaction)}</div>`:""}</div>`:""}
- <div class="card"><h2>📋 現行政策（${(m.policies||[]).length}/${MAX_POLICIES}）</h2>
+ <div class="card"><h2>📋 主政策（${(m.policies||[]).length}/${policySlots(m).total}）· 臨時詔令（${activeDecrees(m,Date.now()).length}/${MAX_DECREES}）</h2>
   ${(m.policies||[]).length?m.policies.map((p,i)=>`<div class="sectRow">
-    <span>「${esc(p.text)}」<span class="mut">${fmtTime(p.at)}${yieldText(p.yield)?" · ⏳"+yieldText(p.yield):""}</span></span>
+    <span>第${i+1}條「${esc(p.text)}」<span class="tag">收益 ${Math.round(slotRateForIndex(i)*100)}%</span><br>
+    <span class="mut">${fmtTime(p.at)}${effectiveYieldText(p,slotRateForIndex(i),lv.bonusPct)?" · ⏳"+effectiveYieldText(p,slotRateForIndex(i),lv.bonusPct):""}</span></span>
     <button data-repeal="${i}">廢止</button></div>`).join("")
-   :'<div class="mut">尚無政策。頒布第一條掌門令吧。</div>'}
-  <div class="mut">廢止免費，不用等 AI；廢止後該政策的持續收益就停了。</div></div>
+   :'<div class="mut">尚無主政策。頒布第一條掌門令吧。</div>'}
+  ${activeDecrees(m,Date.now()).length?activeDecrees(m,Date.now()).map((p,i)=>`<div class="sectRow">
+    <span>⏳ 詔令「${esc(p.text)}」<span class="tag">收益 50%</span><br>
+    <span class="mut">剩餘 ${Math.max(0,Math.floor((p.expiresAt-Date.now())/3600000))} 小時 ${Math.max(0,Math.floor((p.expiresAt-Date.now())%3600000/60000))} 分${effectiveYieldText(p,DECREE_RATE,lv.bonusPct)?" · ⏳"+effectiveYieldText(p,DECREE_RATE,lv.bonusPct):""}</span></span>
+    <button data-repeal-decree="${i}">廢止詔令</button></div>`).join(""):""}
+  <div class="mut">主政策位：等級 ${policySlots(m).levelSlots} 位（${esc(lv.title)}）＋議事堂 ${policySlots(m).buildingSlots} 位（目前 ${policySlots(m).councilLevel} 級，3級+1、5級再+1）${lv.nextTitle?" · 聲望再 "+lv.fameToNext+" 升「"+esc(lv.nextTitle)+"」再 +1 位":""}。廢止免費，不用等 AI；廢止後持續收益就停，後面的政策自動往前遞補倍率。</div></div>
  <div class="card"><h2>🏗️ 宗門建設</h2>
-  ${(m.buildings||[]).length?m.buildings.map((b,i)=>{
+  ${(m.buildings||[]).some(b=>b.kind!=="policySlots")?m.buildings.map((b,i)=>{
     const cost=buildCost(b);
     return `<div class="sectRow"><span><b>${esc(b.name)}</b>${b.level>0?' <span class="tag me">'+b.level+' 級</span>':""}<br>
      <span class="mut">${esc(b.desc)}<br>${esc(buildingEffectText(b))}</span></span>
      ${cost===null?'<button disabled>已滿級</button>'
        :`<button data-build="${i}" ${m.lingshi<cost?"disabled":""}>${b.level>0?"升級":"建造"}<br>💎${cost}</button>`}</div>`;}).join("")
-   +`<div class="mut">建築不佔政策位，隨時可建造/升級（最高 ${BUILDING_MAX_LEVEL} 級），效果立刻生效。</div>
+   +`<div class="mut">建築隨時可建造/升級（最高 ${BUILDING_MAX_LEVEL} 級），效果立刻生效。議事堂蓋到 3 級主政策位 +1、5 級再 +1。</div>
      <button id="regenBtn" style="width:100%">🎲 花 ${BUILDING_REGEN_COST} 靈石重新生成未建造建築（已建造的保留）</button>`
    :`<div class="mut">還沒有建築圖紙。請 AI 依「${esc(m.sect)}」的陣營與風格，設計 10 樣專屬建築（功能各不相同）。</div>
-     <button class="act" id="genBuildingsBtn">🤖 請 AI 設計 10 樣宗門建築（免費）</button>`}
+     <button class="act" id="genBuildingsBtn">🤖 請 AI 設計 10 樣宗門建築（免費）</button>
+     ${(m.buildings||[]).filter(b=>b.kind==="policySlots").map(b=>{const i=m.buildings.indexOf(b),cost=buildCost(b);
+       return `<div class="sectRow"><span><b>${esc(b.name)}</b>${b.level>0?' <span class="tag me">'+b.level+' 級</span>':""}<br>
+       <span class="mut">${esc(b.desc)}<br>${esc(buildingEffectText(b))}</span></span>
+       ${cost===null?'<button disabled>已滿級</button>':`<button data-build="${i}" ${m.lingshi<cost?"disabled":""}>${b.level>0?"升級":"建造"}<br>💎${cost}</button>`}</div>`;}).join("")}`}
  </div>
  <div class="card"><h2>🗺️ 秘境探險</h2>
   <div class="mut">派弟子進秘境尋寶，AI 生成探險故事與收穫，約八成有收穫。每小時可去一次。</div>
@@ -996,10 +1088,12 @@ function bindGame(){
  const pi=$("policyInput");
  pi.oninput=()=>{draftPolicy=pi.value;$("charCount").textContent=pi.value.length;};
  $("targetSel").onchange=e=>{draftTarget=e.target.value;};
+ const ks=$("kindSel");if(ks)ks.onchange=e=>{draftKind=e.target.value;updateCooldown();};
  document.querySelectorAll("[data-ex]").forEach(b=>b.onclick=()=>{
   draftPolicy=b.dataset.ex;pi.value=draftPolicy;$("charCount").textContent=draftPolicy.length;pi.focus();});
  $("issueBtn").onclick=issuePolicy;
- document.querySelectorAll("[data-repeal]").forEach(b=>b.onclick=()=>repeal(+b.dataset.repeal));
+ document.querySelectorAll("[data-repeal]").forEach(b=>b.onclick=()=>repeal(+b.dataset.repeal,"main"));
+ document.querySelectorAll("[data-repeal-decree]").forEach(b=>b.onclick=()=>repeal(+b.dataset.repealDecree,"decree"));
  document.querySelectorAll("[data-build]").forEach(b=>b.onclick=()=>build(+b.dataset.build));
  document.querySelectorAll("[data-attack]").forEach(b=>b.onclick=()=>attack(b.dataset.attack,b));
  document.querySelectorAll("[data-ally]").forEach(b=>b.onclick=()=>ally(b.dataset.ally,b));
@@ -1037,9 +1131,17 @@ function bindGame(){
 function updateCooldown(){
  const m=me(),cd=$("cdText"),btn=$("issueBtn");
  if(!m||!cd||!btn)return;
- const gate=policyGate(m,Date.now());
- cd.textContent=gate.ok?"可以頒布新政策":(gate.waitSec>0?"冷卻還剩 "+gate.waitSec+" 秒":gate.reason);
- if(!btn.dataset.busy)btn.disabled=!gate.ok;
+ const gate=policyGate(m,Date.now(),draftKind);
+ const slots=policySlots(m);
+ const st=$("slotText");
+ if(st)st.textContent=draftKind==="decree"
+  ?"臨時詔令 "+activeDecrees(m,Date.now()).length+"/"+MAX_DECREES+" 條（24小時、收益五成）"
+  :"主政策 "+(m.policies||[]).length+"/"+slots.total+" 條（等級"+slots.levelSlots+"+建築"+slots.buildingSlots+"，下一條收益 "+
+   Math.round(slotRateForIndex((m.policies||[]).length)*100)+"%）";
+ cd.textContent=gate.ok?(draftKind==="decree"?"可以頒布臨時詔令":"可以頒布主政策")
+  :(gate.waitSec>0?"冷卻還剩 "+gate.waitSec+" 秒":gate.reason);
+ if(!btn.dataset.busy){btn.disabled=!gate.ok;
+  btn.textContent=draftKind==="decree"?"🤖 頒布臨時詔令，請 AI 裁定":"🤖 頒布主政策，請 AI 裁定";}
  const acd=$("attackCdText");
  if(acd){
   const wait=ATTACK_COOLDOWN_MS-(Date.now()-(m.lastAttackAt||0));
@@ -1064,7 +1166,7 @@ async function issuePolicy(){
  const m=me(),policy=draftPolicy.trim();
  if(!policy)return toast("先寫一條政策");
  if(policy.length>POLICY_MAX)return toast("政策最多 "+POLICY_MAX+" 字");
- const gate=policyGate(m,Date.now());
+ const gate=policyGate(m,Date.now(),draftKind);
  if(!gate.ok)return toast(gate.waitSec>0?"冷卻還剩 "+gate.waitSec+" 秒":gate.reason);
  const targets=allSects().filter(s=>ONLINE?s.id!==m.id:s.sect!==m.sect);
  const target=draftTarget?targets.find(s=>(ONLINE?s.id:s.sect)===draftTarget)||null:null;
@@ -1076,29 +1178,34 @@ async function issuePolicy(){
   const selfDelta=clampDelta(j.self,"self");
   const targetDelta=target?clampDelta(j.target,"target"):null;
   if(ONLINE){
-   const d=await api("/api/policy",{policy,targetId:target?target.id:null,
+   const d=await api("/api/policy",{policy,kind:draftKind,targetId:target?target.id:null,
     headline:String(j.headline).slice(0,80),story:String(j.story).slice(0,600),
     reaction:String(j.reaction||"").slice(0,120),self:selfDelta,target:targetDelta});
-   lastResult={headline:j.headline,story:j.story,reaction:j.reaction,yield:d.yield,
+   lastResult={headline:j.headline,story:j.story,reaction:j.reaction,yield:d.yield,kind:d.kind,rate:d.rate,
     appliedSelf:d.appliedSelf,appliedTarget:d.appliedTarget,targetSect:d.targetSect,event:d.event};
   }else{
    const now=Date.now();
-   const inc=applyIncome(trial.me,now);trial.me=inc.sect;
+   const inc=applyIncome(trial.me,now);trial.me=inc.sect;ensureSlots(trial.me);
+   const rate=draftKind==="decree"?DECREE_RATE:slotRateForIndex(trial.me.policies.length);
    const ev=dailyEvent(now),evMatched=eventMatches(policy,ev);
    const boosted=eventBoostSelfDelta(selfDelta,evMatched);
-   const r1=applyToSect(trial.me,boosted.delta,false);
-   trial.me={...r1.sect,lastPolicyAt:now,
-    policies:[...trial.me.policies,{text:policy,at:now,yield:policyYield(boosted.delta,buildingEffects(trial.me).policyYieldPct),lastYieldAt:now,yieldAcc:{}}]};
+   const r1=applyToSect(trial.me,scaleSelfDelta(boosted.delta,rate),false);
+   const yld=policyYield(boosted.delta,buildingEffects(trial.me).policyYieldPct);
+   trial.me={...r1.sect};
+   if(draftKind==="decree"){trial.me.lastDecreeAt=now;
+    trial.me.decrees=[...(trial.me.decrees||[]),{text:policy,at:now,expiresAt:now+DECREE_MS,yield:yld,lastYieldAt:now,yieldAcc:{}}];
+   }else{trial.me.lastPolicyAt=now;
+    trial.me.policies=[...trial.me.policies,{text:policy,at:now,yield:yld,lastYieldAt:now,yieldAcc:{}}];}
    let appliedTarget=null;
    if(target){
     const idx=trial.npcs.findIndex(s=>s.sect===target.sect);
-    const r2=applyToSect(trial.npcs[idx],targetDelta,false);
+    const r2=applyToSect(trial.npcs[idx],scaleTargetDelta(targetDelta,rate),false);
     trial.npcs[idx]=r2.sect;appliedTarget=r2.applied;
    }
    bumpQuest(trial.me,"policy",now);
    trial.feed.unshift({headline:j.headline,sect:trial.me.sect,policy,at:now});
    trial.feed=trial.feed.slice(0,50);saveTrial();
-   lastResult={headline:j.headline,story:j.story,reaction:j.reaction,yield:policyYield(boosted.delta,buildingEffects(trial.me).policyYieldPct),
+   lastResult={headline:j.headline,story:j.story,reaction:j.reaction,yield:yld,kind:draftKind,rate,
     appliedSelf:r1.applied,appliedTarget,targetSect:target?target.sect:null,
     event:{name:ev.name,icon:ev.icon,matched:evMatched,doubled:boosted.doubled}};
   }
@@ -1107,7 +1214,7 @@ async function issuePolicy(){
   window.scrollTo({top:0,behavior:"smooth"});
  }catch(e){
   toast(e.message);
-  btn.dataset.busy="";btn.textContent="🤖 頒布政策，請 AI 裁定";updateCooldown();
+  btn.dataset.busy="";updateCooldown();
  }
 }
 
@@ -1193,7 +1300,8 @@ async function genBuildings(regen){
     if(trial.me.lingshi<BUILDING_REGEN_COST)throw new Error("靈石不足：重新生成需要 "+BUILDING_REGEN_COST);
     trial.me.lingshi-=BUILDING_REGEN_COST;
     trial.me.buildings=[...(trial.me.buildings||[]).filter(b=>b.level>0),...list];
-   }else trial.me.buildings=list;
+   }else trial.me.buildings=[...(trial.me.buildings||[]).filter(b=>b.kind==="policySlots"),...list];
+   ensureSlots(trial.me);
    saveTrial();render();
   }
   toast("建築圖紙完成！挑一棟建造吧");
@@ -1314,10 +1422,11 @@ async function recruitUI(){
  }catch(e){toast(e.message);}
 }
 
-async function repeal(index){
+async function repeal(index,kind){
  try{
-  if(ONLINE){await api("/api/repeal",{index});await load();}
-  else{const r=repealPolicy(trial.me,index);if(!r)return;
+  if(ONLINE){await api("/api/repeal",{index,kind});await load();}
+  else{const inc=applyIncome(trial.me,Date.now());trial.me=inc.sect;
+   const r=repealPolicy(trial.me,index,kind);if(!r)return;
    trial.me=r.me;saveTrial();render();toast("已廢止「"+r.removed.text+"」");}
  }catch(e){toast(e.message);}
 }

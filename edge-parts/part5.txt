@@ -1,3 +1,21 @@
+ const myId=me.id||me.username,tgId=target.id||target.username;
+ if(target===me||(myId&&tgId&&myId===tgId))return {ok:false,reason:"不能跟自己結盟"};
+ if((me.allies||[]).includes(tgId))return {ok:false,reason:"已經是盟友了"};
+ if(target.npc&&(me.fame||0)<ALLY_NPC_FAME)
+  return {ok:false,reason:"聲望要 "+ALLY_NPC_FAME+" 才能與 NPC 結盟（你目前 "+(me.fame||0)+"）"};
+ const reqFrom=target.allyRequestsFrom||(target.allyRequests||[]).map((r:any)=>r.fromId);
+ if(reqFrom.includes(myId))return {ok:false,reason:"已送出結盟申請，等對方回覆"};
+ return {ok:true,reason:""};
+}
+/*FEATURES-END*/
+/*GRIND-START*/
+// ===== 肝度系統：討伐妖獸 / 每日委託 / 弟子培養與裝備鍛造（前後端同一組數字）=====
+const STAMINA_MAX=100,STAMINA_REGEN_MS=300000,HUNT_COST=10; // 體力上限100、每5分鐘回1、討伐一次扣10
+const MATERIALS={xuantie:{name:"玄鐵",icon:"⛏️"},lingmu:{name:"靈木",icon:"🪵"},
+ neidan:{name:"妖獸內丹",icon:"🔮"},xuanjing:{name:"玄晶",icon:"💠"}};
+const EQUIP_ITEMS={sword:{name:"飛劍",icon:"🗡️"},armor:{name:"護甲",icon:"🛡️"},arm:{name:"機關臂",icon:"🦾"}};
+const EQUIP_MAX_LEVEL=10;
+function equipBonusAt(level){ // 單件裝備該等級的總戰力加成（增量8,10,12,…）
  let b=0;for(let i=1;i<=level;i++)b+=6+2*i;return b;
 }
 function equipPowerBonus(u){
@@ -45,24 +63,3 @@ function staminaState(u,now){ // 依時間回復（離線也回），回傳目�
  const s=u.stamina;
  if(s.v<STAMINA_MAX){
   const gained=Math.floor((now-s.at)/STAMINA_REGEN_MS);
-  if(gained>0){s.v=Math.min(STAMINA_MAX,s.v+gained);
-   s.at=s.v>=STAMINA_MAX?now:s.at+gained*STAMINA_REGEN_MS;}
- }else s.at=now;
- return {v:s.v,max:STAMINA_MAX,
-  nextInSec:s.v>=STAMINA_MAX?0:Math.ceil((STAMINA_REGEN_MS-(now-s.at))/1000),
-  fullInSec:s.v>=STAMINA_MAX?0:Math.ceil(((STAMINA_MAX-s.v)*STAMINA_REGEN_MS-(now-s.at))/1000)};
-}
-function addStamina(u,n,now){const st=staminaState(u,now);
- u.stamina.v=Math.min(STAMINA_MAX,st.v+n);if(u.stamina.v>=STAMINA_MAX)u.stamina.at=now;
- return u.stamina.v;}
-const MONSTER_NAMES=["赤眼妖狼","鐵甲野豬","毒霧蜘蛛","山魈","玄水蟒","烈焰獅","石魔","九尾狐妖","雷翼雕","吞天獸"];
-function monsterForWave(wave,rng){
- const hp=Math.round(100*Math.pow(1.30,wave-1)+wave*12);
- const atk=Math.round(12*Math.pow(1.18,wave-1)+wave*2);
- return {name:MONSTER_NAMES[Math.min(MONSTER_NAMES.length-1,
-   Math.floor(rng()*3)+Math.min(7,wave-1))],hp,maxHp:hp,atk};
-}
-function playerBattleStats(u){ // 跟宗門戰力（含裝備加成，已計入 power）掛鉤
- const p=u.power||100;
- return {maxHp:Math.round(100+p*0.45),atk:Math.round(16+p*0.11)};
-}

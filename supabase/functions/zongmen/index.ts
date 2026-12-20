@@ -20,7 +20,7 @@ const CAPS:any={self:{lingshi:[-250,400],disciples:[-10,30],power:[-15,40],fame:
  target:{lingshi:[-120,200],disciples:[-8,15],power:[-12,20],fame:[-12,20]}};
 const FLOORS:any={lingshi:0,disciples:5,power:10,fame:-Infinity};
 const KEYS=["lingshi","disciples","power","fame"];
-const MAX_POLICIES=3,COOLDOWN_MS=30000,POLICY_MAX=80,SHIELD_MS=86400000;
+const COOLDOWN_MS=30000,POLICY_MAX=80,SHIELD_MS=86400000;
 /*NPC-SEED-START*/
 // NPC 宗門保留在線上版（沒真人時世界不空）；明確標記 npc，永不冒充真人、不登入、不聊天、不主動出招
 const NPC_SECTS=[
@@ -80,21 +80,25 @@ function policyYield(delta:any,policyYieldPct?:number){
 }
 function applyPolicyYield(u:any,now:number){
  const total:any={lingshi:0,disciples:0,power:0,fame:0};
- const levelMult=1+sectLevel(u.fame).bonusPct/100; // 宗門等級：政策靈石收益加成
- for(const p of u.policies||[]){
-  if(!p.yield){p.yield={lingshi:36,disciples:0,power:0,fame:0};p.yieldV2=true;p.lastYieldAt=now;p.yieldAcc={};continue;}
-  if(!p.lastYieldAt){p.lastYieldAt=now;continue;}
+ const levelMult=1+sectLevel(u.fame).bonusPct/100; // 宗門等級：政策靈石收益加成（疊在位序倍率之上）
+ const settle=(p,rate,endAt)=>{
+  if(!p.yield){p.yield={lingshi:36,disciples:0,power:0,fame:0};p.yieldV2=true;p.lastYieldAt=now;p.yieldAcc={};return;}
+  if(!p.lastYieldAt){p.lastYieldAt=now;return;}
   if(p.yield&&p.yield.lingshi===12&&!p.yieldV2){p.yield.lingshi=36;p.yieldV2=true;} // 舊收益自動變3倍
-  const hours=Math.min(72,(now-p.lastYieldAt)/3600000); // 最多累積 72 小時
-  if(hours<=0)continue;
+  const until=Math.min(now,endAt||now);
+  const hours=Math.min(72,(until-p.lastYieldAt)/3600000); // 最多累積 72 小時；詔令只算到到期時刻
+  if(hours<=0){if(endAt&&now>=endAt)p.lastYieldAt=endAt;return;}
   p.yieldAcc=p.yieldAcc||{};
   for(const k of KEYS){
-   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0)*(k==="lingshi"?levelMult:1);
+   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0)*rate*(k==="lingshi"?levelMult:1);
    const g=Math.floor(p.yieldAcc[k]);p.yieldAcc[k]-=g;
    u[k]=(u[k]||0)+g;total[k]+=g;
   }
-  p.lastYieldAt=now;
- }
+  p.lastYieldAt=until;
+ };
+ (u.policies||[]).forEach((p,i)=>settle(p,slotRateForIndex(i),null)); // 主政策依位序倍率
+ for(const d of u.decrees||[])settle(d,DECREE_RATE,d.expiresAt||now); // 詔令五成、到期止算
+ if(u.decrees)u.decrees=u.decrees.filter(d=>!d.expiresAt||d.expiresAt>now); // 到期自動移除
  return total;
 }
 
@@ -176,13 +180,15 @@ function sectLevel(fame:any){
   nextTitle:next?next.title:null,nextFame:next?next.fame:null,
   fameToNext:next?next.fame-f:0};
 }
-function policyLingshiRate(sect:any){ // 含等級加成的政策靈石收益/小時
+function policyLingshiRate(sect:any,now?:any){ // 政策靈石收益/小時：位序倍率（詔令五成）x 等級加成，與結算一致
  const mult=1+sectLevel(sect.fame).bonusPct/100;
- return (sect.policies||[]).reduce((a:number,p:any)=>a+((p.yield&&p.yield.lingshi)||36)*mult,0);
+ const main=(sect.policies||[]).reduce((a:number,p:any,i:number)=>a+((p.yield&&p.yield.lingshi)||36)*slotRateForIndex(i)*mult,0);
+ const decree=activeDecrees(sect,now||Date.now()).reduce((a:number,p:any)=>a+((p.yield&&p.yield.lingshi)||0)*DECREE_RATE*mult,0);
+ return main+decree;
 }
-function hourlyLingshi(sect:any){ // 畫面顯示的總收益/小時（被動+建築+政策含等級加成）
+function hourlyLingshi(sect:any,now?:any){ // 畫面顯示的總收益/小時（被動+建築+政策含等級加成）
  return Math.round(60+buildingEffects(sect).passiveBonus+buildingEffects(sect).lingshiYield
-  +policyLingshiRate(sect));
+  +policyLingshiRate(sect,now));
 }
 const WORLD_EVENTS=[
  {name:"靈石礦脈出世",icon:"⛏️",desc:"深山靈石礦脈出世，各宗搶著開採",
@@ -523,21 +529,65 @@ function rewardText(r){
  return parts.join("、");
 }
 /*GRIND-END*/
+/*SLOT-START*/
+// ===== 政策位擴充：等級解鎖 + 議事堂建築 + 臨時詔令（前後端同一組數字）=====
+// 主政策上限 = 等級位（無名小宗3→地方名門4→一方霸主5→巨擘6→仙朝7）+ 議事堂位（3級+1、5級+2）
+// 收益倍率依現行排序位置：第1-3條100%、第4條80%、第5條70%、第6條起60%（即時正收益與每小時收益同倍率，代價不打折）
+// 臨時詔令：主政策外2位、生效24小時、收益五成；事件先加倍再五成（命中=回到100%），等級加成另外疊在靈石收益上
+const BASE_POLICY_SLOTS=3,MAX_DECREES=2,DECREE_MS=86400000,DECREE_RATE=0.5,DECREE_COOLDOWN_MS=30000;
+const COUNCIL_COST=600;
+function slotRateForIndex(i){return i<3?1:i===3?0.8:i===4?0.7:0.6;}
+function councilBuilding(sect){return (sect.buildings||[]).find(b=>b.kind==="policySlots")||null;}
+function councilSlots(sect){const b=councilBuilding(sect);const lv=b?(b.level||0):0;
+ return lv>=5?2:lv>=3?1:0;}
+function policySlots(sect){
+ const lv=sectLevel(sect.fame),levelSlots=BASE_POLICY_SLOTS+lv.index;
+ const buildingSlots=councilSlots(sect),cb=councilBuilding(sect);
+ return {levelSlots,buildingSlots,total:levelSlots+buildingSlots,decreeMax:MAX_DECREES,
+  councilLevel:cb?(cb.level||0):0,title:lv.title,nextTitle:lv.nextTitle,fameToNext:lv.fameToNext};
+}
+function ensureSlots(u){ // 舊宗門補詔令欄位與議事堂（冪等，不動既有建築與政策）
+ if(!Array.isArray(u.decrees))u.decrees=[];
+ if(u.lastDecreeAt==null)u.lastDecreeAt=0;
+ if(!councilBuilding(u)){
+  const name=u.faction==="魔道"?"魔議殿":u.faction==="正道"?"議事堂":"議事廳";
+  u.buildings=u.buildings||[];
+  u.buildings.push({name,desc:"宗門議事之所，蓋到3級主政策位+1、5級再+1",
+   kind:"policySlots",value:1,cost:COUNCIL_COST,level:0,lastYieldAt:0,yieldAcc:{}});
+ }
+ return u;
+}
+function activeDecrees(sect,now){
+ return (sect.decrees||[]).filter(d=>!d.expiresAt||d.expiresAt>now);
+}
+function scaleSelfDelta(delta,rate){ // 正收益打折、代價不打折
+ const out={};
+ for(const k of KEYS){const v=(delta&&delta[k])||0;out[k]=v>0?Math.round(v*rate):v;}
+ return out;
+}
+function scaleTargetDelta(delta,rate){ // 對對方的影響整體依倍率（往零縮）
+ const out={};
+ for(const k of KEYS)out[k]=Math.round(((delta&&delta[k])||0)*rate);
+ return out;
+}
+/*SLOT-END*/
+
 
 
 function pub(u:any){
  return {id:u.username,leader:u.leader,sect:u.sect,faction:u.faction,guest:!!u.guest,npc:!!u.npc,
   lingshi:u.lingshi,disciples:u.disciples,power:u.power,fame:u.fame,
-  policies:u.policies,createdAt:u.createdAt,shield:!u.npc&&Date.now()-u.createdAt<SHIELD_MS,
+  policies:u.policies,decrees:activeDecrees(u,Date.now()),policySlots:policySlots(u),
+  createdAt:u.createdAt,shield:!u.npc&&Date.now()-u.createdAt<SHIELD_MS,
   title:sectLevel(u.fame).title,levelBonusPct:sectLevel(u.fame).bonusPct,
   allies:u.allies||[],allyRequestsFrom:(u.allyRequests||[]).map((r:any)=>r.fromId)};
 }
-function pubMe(u:any){const now=Date.now();ensureGrind(u,now);
+function pubMe(u:any){const now=Date.now();ensureGrind(u,now);ensureSlots(u);
  return {...pub(u),pending:u.pending,lastPolicyAt:u.lastPolicyAt,buildings:u.buildings||[],lastExploreAt:u.lastExploreAt||0,
  level:sectLevel(u.fame),allyRequests:u.allyRequests||[],lastAttackAt:u.lastAttackAt||0,
  stamina:staminaState(u,now),staminaRaw:u.stamina,materials:u.materials,equip:u.equip,equipPowerBonus:equipPowerBonus(u),
  talent:u.talent,battle:u.battle,quests:questList(u,now),
- chestClaimed:u.quests.chestClaimed,questDate:u.quests.date};}
+ chestClaimed:u.quests.chestClaimed,questDate:u.quests.date,lastDecreeAt:u.lastDecreeAt||0,slots:policySlots(u)};}
 function send(code:number,obj:any){return new Response(JSON.stringify(obj),{status:code,headers:{...CORS,"Content-Type":"application/json"}})}
 Deno.serve(async(req)=>{
  if(req.method==="OPTIONS")return new Response(null,{headers:CORS});
@@ -554,7 +604,7 @@ Deno.serve(async(req)=>{
    lingshi:1000,disciples:50,power:100,fame:0,policies:[],pending:[],
    buildings:[],allies:[],allyRequests:[],lastAttackAt:0,
    createdAt:now,lastPolicyAt:0,lastIncomeAt:now,lastExploreAt:0};
-  ensureGrind(u,now);
+  ensureGrind(u,now);ensureSlots(u);
   db.users[username]=u;
   db.feed.unshift({headline:`🌟 ${u.sect} 創立，掌門 ${u.leader}（${u.faction}）踏入修仙界！`,
    sect:u.sect,policy:"創立宗門",at:now});
@@ -575,7 +625,7 @@ Deno.serve(async(req)=>{
  try{
   if(path==="/api/state"){
    const gained=me&&!me.npc?applyIncome(me,Date.now()):0;
-   if(me&&!me.npc)ensureGrind(me,Date.now());
+   if(me&&!me.npc){ensureGrind(me,Date.now());ensureSlots(me);}
    if(seeded||(me&&!me.npc))await saveDb(db);
    const all=Object.values(db.users);
    return send(200,{me:me&&!me.npc?pubMe(me):null,
@@ -617,41 +667,61 @@ Deno.serve(async(req)=>{
    await saveDb(db);return send(200,{me:pubMe(me)});
   }
   if(path==="/api/policy"){
-   const now=Date.now();
+   const now=Date.now();ensureSlots(me);
    const policy=String(body.policy||"").trim();
    if(!policy||policy.length>POLICY_MAX)return send(400,{error:"政策要 1–"+POLICY_MAX+" 字"});
-   if(me.policies.length>=MAX_POLICIES)
-    return send(400,{error:"同時最多生效 "+MAX_POLICIES+" 條政策，先廢止一條"});
-   const wait=effectiveCooldownMs(me)-(now-(me.lastPolicyAt||0));
-   if(wait>0)return send(400,{error:"政策冷卻中，還剩 "+Math.ceil(wait/1000)+" 秒"});
+   const kind=body.kind==="decree"?"decree":"main";
+   const slots=policySlots(me);
+   if(kind==="decree"){
+    if(activeDecrees(me,now).length>=MAX_DECREES)
+     return send(400,{error:"臨時詔令已滿 "+MAX_DECREES+" 條，等到期或先廢止一條"});
+    const dwait=DECREE_COOLDOWN_MS-(now-(me.lastDecreeAt||0));
+    if(me.lastDecreeAt&&dwait>0)
+     return send(400,{error:"詔令冷卻中，還剩 "+Math.ceil(dwait/1000)+" 秒"});
+   }else{
+    if(me.policies.length>=slots.total)
+     return send(400,{error:"主政策已滿 "+slots.total+" 條（等級"+slots.levelSlots+"+建築"+slots.buildingSlots+"），先廢止一條"+
+      (slots.nextTitle?"，或聲望再 "+slots.fameToNext+" 升「"+slots.nextTitle+"」+1位":"")+
+      (slots.councilLevel<3?"，或議事堂蓋到3級+1位（目前"+slots.councilLevel+"級）":
+       slots.councilLevel<5?"，或議事堂蓋到5級再+1位（目前"+slots.councilLevel+"級）":"")});
+    const wait=effectiveCooldownMs(me)-(now-(me.lastPolicyAt||0));
+    if(wait>0)return send(400,{error:"政策冷卻中，還剩 "+Math.ceil(wait/1000)+" 秒"});
+   }
    let target=null;
    if(body.targetId){
     target=db.users[String(body.targetId)];
     if(!target||target===me)return send(400,{error:"找不到這個宗門"});
    }
-   applyIncome(me,now);
+   applyIncome(me,now); // 先結算舊政策/詔令收益（位序倍率不追溯改寫）
+   const rate=kind==="decree"?DECREE_RATE:slotRateForIndex(me.policies.length);
    const ev=dailyEvent(now),evMatched=eventMatches(policy,ev);
    const boosted=eventBoostSelfDelta(clampDelta(body.self,"self"),evMatched);
-   const appliedSelf=applyDelta(me,boosted.delta,false);
+   // 疊加順序：夾限 → 事件加倍（上限400）→ 位序/詔令倍率（正收益打折、代價不打折）
+   const appliedSelf=applyDelta(me,scaleSelfDelta(boosted.delta,rate),false);
    let appliedTarget=null;
    if(target){
     if(!target.npc)applyIncome(target,now); // NPC 無被動收入
     const shield=!target.npc&&now-target.createdAt<SHIELD_MS; // NPC 無新手護盾
-    appliedTarget=applyDelta(target,clampDelta(body.target,"target"),shield);
+    appliedTarget=applyDelta(target,scaleTargetDelta(clampDelta(body.target,"target"),rate),shield);
     if(!target.npc){ // NPC 不收通知、不會反制
      target.pending.push(`📜 ${me.sect} 掌門 ${me.leader} 頒布「${policy}」，波及你的宗門`+
       (shield?"（新手護盾已減半負面效果）":"")+"。你可以頒布政策反制。");
      target.pending=target.pending.slice(-20);
     }
    }
-   const yld=policyYield(appliedSelf,buildingEffects(me).policyYieldPct);
-   me.policies.push({text:policy,at:now,yield:yld,lastYieldAt:now,yieldAcc:{}});me.lastPolicyAt=now;
+   const yld=policyYield(boosted.delta,buildingEffects(me).policyYieldPct); // 存未打折收益，結算時依位序/詔令倍率
+   if(kind==="decree"){
+    me.decrees.push({text:policy,at:now,expiresAt:now+DECREE_MS,yield:yld,lastYieldAt:now,yieldAcc:{}});
+    me.lastDecreeAt=now;
+   }else{
+    me.policies.push({text:policy,at:now,yield:yld,lastYieldAt:now,yieldAcc:{}});me.lastPolicyAt=now;
+   }
    bumpQuest(me,"policy",now);
    const headline=String(body.headline||policy).slice(0,80);
    db.feed.unshift({headline,sect:me.sect,policy,at:now});
    db.feed=db.feed.slice(0,100);
    await saveDb(db);
-   return send(200,{me:pubMe(me),appliedSelf,appliedTarget,yield:yld,
+   return send(200,{me:pubMe(me),appliedSelf,appliedTarget,yield:yld,kind,rate,
     targetSect:target?target.sect:null,
     event:{name:ev.name,icon:ev.icon,matched:evMatched,doubled:boosted.doubled}});
   }
@@ -659,21 +729,23 @@ Deno.serve(async(req)=>{
   if(path==="/api/buildings"){
    const list=validateBuildings(body.buildings);
    if(!list)return send(400,{error:"建築圖紙不合規格（要恰好10樣、功能不重複太多），請重新生成"});
-   const now=Date.now();applyIncome(me,now);
+   const now=Date.now();applyIncome(me,now);ensureSlots(me);
+   const aiCount=(me.buildings||[]).filter((b:any)=>b.kind!=="policySlots").length;
    if(body.regen){
-    if(!(me.buildings||[]).length)return send(400,{error:"還沒有建築圖紙，先免費生成一次"});
+    if(!aiCount)return send(400,{error:"還沒有建築圖紙，先免費生成一次"});
     if(me.lingshi<BUILDING_REGEN_COST)
      return send(400,{error:"靈石不足：重新生成需要 "+BUILDING_REGEN_COST+"，你只有 "+me.lingshi});
     me.lingshi-=BUILDING_REGEN_COST;
     me.buildings=[...(me.buildings||[]).filter((b:any)=>b.level>0),...list];
    }else{
-    if((me.buildings||[]).length)return send(400,{error:"建築圖紙已生成，要換一批請用重新生成"});
-    me.buildings=list;
+    if(aiCount)return send(400,{error:"建築圖紙已生成，要換一批請用重新生成"});
+    me.buildings=[...(me.buildings||[]).filter((b:any)=>b.kind==="policySlots"),...list];
    }
+   ensureSlots(me);
    await saveDb(db);return send(200,{me:pubMe(me)});
   }
   if(path==="/api/build"){
-   const now=Date.now();applyIncome(me,now); // 先結算再扣錢，加成不追溯
+   const now=Date.now();applyIncome(me,now);ensureSlots(me); // 先結算再扣錢，加成不追溯
    const b=(me.buildings||[])[+body.index];
    if(!b)return send(400,{error:"找不到這棟建築"});
    if(b.level>=BUILDING_MAX_LEVEL)return send(400,{error:"「"+b.name+"」已滿級"});
@@ -699,9 +771,11 @@ Deno.serve(async(req)=>{
    await saveDb(db);return send(200,{me:pubMe(me),applied,drops});
   }
   if(path==="/api/repeal"){
+   const now=Date.now();ensureSlots(me);applyIncome(me,now); // 先結算到現在，位序倍率不追溯
+   const key=body.kind==="decree"?"decrees":"policies";
    const i=+body.index;
-   if(!(i>=0&&i<me.policies.length))return send(400,{error:"找不到這條政策"});
-   const removed=me.policies.splice(i,1)[0];
+   if(!(i>=0&&i<me[key].length))return send(400,{error:"找不到這條"+(key==="decrees"?"詔令":"政策")});
+   const removed=me[key].splice(i,1)[0];
    await saveDb(db);return send(200,{me:pubMe(me),removed});
   }
   if(path==="/api/ack"){me.pending=[];await saveDb(db);return send(200,{me:pubMe(me)});}

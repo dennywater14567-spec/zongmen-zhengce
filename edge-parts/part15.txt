@@ -1,0 +1,27 @@
+  if(path==="/api/quest-claim"){
+   const now=Date.now();
+   const r:any=claimQuest(me,String(body.id||""),now);
+   if(r.error)return send(400,{error:r.error});
+   await saveDb(db);return send(200,{me:pubMe(me),got:r.got,quest:r.quest});
+  }
+  if(path==="/api/quest-chest"){
+   const now=Date.now();
+   const r:any=claimChest(me,now);
+   if(r.error)return send(400,{error:r.error});
+   await saveDb(db);return send(200,{me:pubMe(me),got:r.got});
+  }
+  if(path==="/api/forge"){
+   const now=Date.now();applyIncome(me,now);
+   const r:any=forgeEquip(me,String(body.item||""),Math.random,now);
+   if(r.error)return send(400,{error:r.error});
+   await saveDb(db);return send(200,{me:pubMe(me),result:r});
+  }
+  if(path==="/api/recruit"){
+   const now=Date.now();applyIncome(me,now);
+   const r:any=recruitDisciples(me,Math.random,now);
+   if(r.error)return send(400,{error:r.error});
+   await saveDb(db);return send(200,{me:pubMe(me),result:r});
+  }
+  return send(404,{error:"unknown"});
+ }catch(e){return send(500,{error:"伺服器錯誤"})}
+});

@@ -1,68 +1,65 @@
-   for(const k in db.sessions)if(db.sessions[k]===old)db.sessions[k]=c.un;
-   for(const k in db.users){const u=db.users[k];
-    if(u.allies)u.allies=u.allies.map((a:any)=>a===old?c.un:a);
-    if(u.allyRequests)for(const r of u.allyRequests)if(r.fromId===old)r.fromId=c.un;}
-   await saveDb(db);return send(200,{me:pubMe(me)});
+ return {...pub(u),pending:u.pending,lastPolicyAt:u.lastPolicyAt,buildings:u.buildings||[],lastExploreAt:u.lastExploreAt||0,
+ level:sectLevel(u.fame),allyRequests:u.allyRequests||[],lastAttackAt:u.lastAttackAt||0,
+ stamina:staminaState(u,now),staminaRaw:u.stamina,materials:u.materials,equip:u.equip,equipPowerBonus:equipPowerBonus(u),
+ talent:u.talent,battle:u.battle,quests:questList(u,now),
+ chestClaimed:u.quests.chestClaimed,questDate:u.quests.date,lastDecreeAt:u.lastDecreeAt||0,slots:policySlots(u)};}
+function send(code:number,obj:any){return new Response(JSON.stringify(obj),{status:code,headers:{...CORS,"Content-Type":"application/json"}})}
+Deno.serve(async(req)=>{
+ if(req.method==="OPTIONS")return new Response(null,{headers:CORS});
+ const url=new URL(req.url);const path=url.pathname.replace(/^.*\/zongmen/,"")||"/api/state";
+ const db=await loadDb();const seeded=seedNPCs(db);let body:any={};
+ if(req.method==="POST"){try{body=await req.json()}catch{}}
+ const token=(req.headers.get("authorization")||"").replace("Bearer ","");
+ const me=token?db.users[db.sessions[await sha256(token)]]:null;
+ async function newSession(u:any){const t=rand(24);db.sessions[await sha256(t)]=u.username;return t}
+ function makeUser(username:string,leader:string,sect:string,faction:string,guest:boolean){
+  const now=Date.now();
+  const u:any={username,leader:String(leader).slice(0,12),sect:String(sect).slice(0,12),
+   faction:["正道","魔道","中立"].includes(faction)?faction:"中立",guest:!!guest,npc:false,
+   lingshi:1000,disciples:50,power:100,fame:0,policies:[],pending:[],
+   buildings:[],allies:[],allyRequests:[],lastAttackAt:0,
+   createdAt:now,lastPolicyAt:0,lastIncomeAt:now,lastExploreAt:0};
+  ensureGrind(u,now);ensureSlots(u);
+  db.users[username]=u;
+  db.feed.unshift({headline:`🌟 ${u.sect} 創立，掌門 ${u.leader}（${u.faction}）踏入修仙界！`,
+   sect:u.sect,policy:"創立宗門",at:now});
+  db.feed=db.feed.slice(0,100);
+  return u;
+ }
+ function checkSectName(){
+  if(isNPCSectName(body.sect))return "「"+String(body.sect).trim()+"」是 NPC 宗門的名字，不能冒充，請換一個宗門名";
+  return null;
+ }
+ function checkAccount(){
+  const un=String(body.username||"").toLowerCase();
+  if(!/^[a-z0-9_]{3,20}$/.test(un))return {error:"帳號要 3–20 個英文小寫/數字/底線"};
+  if(String(body.password||"").length<6)return {error:"密碼至少 6 碼"};
+  if(db.users[un])return {error:"帳號已被使用"};
+  return {un};
+ }
+ try{
+  if(path==="/api/state"){
+   const gained=me&&!me.npc?applyIncome(me,Date.now()):0;
+   if(me&&!me.npc){ensureGrind(me,Date.now());ensureSlots(me);}
+   if(seeded||(me&&!me.npc))await saveDb(db);
+   const all=Object.values(db.users);
+   return send(200,{me:me&&!me.npc?pubMe(me):null,
+    sects:all.map((u:any)=>pub(u)),
+    realPlayers:all.filter((u:any)=>!u.npc).length,
+    npcSects:all.filter((u:any)=>u.npc).length,
+    feed:db.feed.slice(0,50),chat:db.chat.slice(-60),event:dailyEvent(Date.now())});
   }
-  if(path==="/api/policy"){
-   const now=Date.now();
-   const policy=String(body.policy||"").trim();
-   if(!policy||policy.length>POLICY_MAX)return send(400,{error:"政策要 1–"+POLICY_MAX+" 字"});
-   if(me.policies.length>=MAX_POLICIES)
-    return send(400,{error:"同時最多生效 "+MAX_POLICIES+" 條政策，先廢止一條"});
-   const wait=effectiveCooldownMs(me)-(now-(me.lastPolicyAt||0));
-   if(wait>0)return send(400,{error:"政策冷卻中，還剩 "+Math.ceil(wait/1000)+" 秒"});
-   let target=null;
-   if(body.targetId){
-    target=db.users[String(body.targetId)];
-    if(!target||target===me)return send(400,{error:"找不到這個宗門"});
-   }
-   applyIncome(me,now);
-   const ev=dailyEvent(now),evMatched=eventMatches(policy,ev);
-   const boosted=eventBoostSelfDelta(clampDelta(body.self,"self"),evMatched);
-   const appliedSelf=applyDelta(me,boosted.delta,false);
-   let appliedTarget=null;
-   if(target){
-    if(!target.npc)applyIncome(target,now); // NPC 無被動收入
-    const shield=!target.npc&&now-target.createdAt<SHIELD_MS; // NPC 無新手護盾
-    appliedTarget=applyDelta(target,clampDelta(body.target,"target"),shield);
-    if(!target.npc){ // NPC 不收通知、不會反制
-     target.pending.push(`📜 ${me.sect} 掌門 ${me.leader} 頒布「${policy}」，波及你的宗門`+
-      (shield?"（新手護盾已減半負面效果）":"")+"。你可以頒布政策反制。");
-     target.pending=target.pending.slice(-20);
-    }
-   }
-   const yld=policyYield(appliedSelf,buildingEffects(me).policyYieldPct);
-   me.policies.push({text:policy,at:now,yield:yld,lastYieldAt:now,yieldAcc:{}});me.lastPolicyAt=now;
-   bumpQuest(me,"policy",now);
-   const headline=String(body.headline||policy).slice(0,80);
-   db.feed.unshift({headline,sect:me.sect,policy,at:now});
-   db.feed=db.feed.slice(0,100);
-   await saveDb(db);
-   return send(200,{me:pubMe(me),appliedSelf,appliedTarget,yield:yld,
-    targetSect:target?target.sect:null,
-    event:{name:ev.name,icon:ev.icon,matched:evMatched,doubled:boosted.doubled}});
+  if(path==="/api/guest"){
+   if(!body.leader||!body.sect)return send(400,{error:"先填掌門名和宗門名"});
+   const nameErr=checkSectName();if(nameErr)return send(400,{error:nameErr});
+   const u=makeUser("guest_"+rand(4),body.leader,body.sect,body.faction,true);
+   const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
   }
-
-  if(path==="/api/buildings"){
-   const list=validateBuildings(body.buildings);
-   if(!list)return send(400,{error:"建築圖紙不合規格（要恰好10樣、功能不重複太多），請重新生成"});
-   const now=Date.now();applyIncome(me,now);
-   if(body.regen){
-    if(!(me.buildings||[]).length)return send(400,{error:"還沒有建築圖紙，先免費生成一次"});
-    if(me.lingshi<BUILDING_REGEN_COST)
-     return send(400,{error:"靈石不足：重新生成需要 "+BUILDING_REGEN_COST+"，你只有 "+me.lingshi});
-    me.lingshi-=BUILDING_REGEN_COST;
-    me.buildings=[...(me.buildings||[]).filter((b:any)=>b.level>0),...list];
-   }else{
-    if((me.buildings||[]).length)return send(400,{error:"建築圖紙已生成，要換一批請用重新生成"});
-    me.buildings=list;
-   }
-   await saveDb(db);return send(200,{me:pubMe(me)});
+  if(path==="/api/register"){
+   if(!body.leader||!body.sect)return send(400,{error:"先填掌門名和宗門名"});
+   const nameErr=checkSectName();if(nameErr)return send(400,{error:nameErr});
+   const c:any=checkAccount();if(c.error)return send(400,{error:c.error});
+   const u=makeUser(c.un,body.leader,body.sect,body.faction,false);
+   u.salt=rand(8);u.pass=await sha256(u.salt+body.password);
+   const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
   }
-  if(path==="/api/build"){
-   const now=Date.now();applyIncome(me,now); // 先結算再扣錢，加成不追溯
-   const b=(me.buildings||[])[+body.index];
-   if(!b)return send(400,{error:"找不到這棟建築"});
-   if(b.level>=BUILDING_MAX_LEVEL)return send(400,{error:"「"+b.name+"」已滿級"});
-   const cost=buildCost(b);

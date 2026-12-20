@@ -1,47 +1,65 @@
-   const r:any=huntMove(me,String(body.move||""),Math.random,now);
-   if(r.error)return send(400,{error:r.error});
-   if(r.defeated){
-    db.feed.unshift({headline:`🐗 ${me.sect} 討伐妖獸打到第 ${r.waves+1} 波敗退，獎勵減半領取。`,
-     sect:me.sect,policy:"討伐妖獸",at:now});
-    db.feed=db.feed.slice(0,100);
+  if(path==="/api/ack"){me.pending=[];await saveDb(db);return send(200,{me:pubMe(me)});}
+  if(path==="/api/chat"){
+   const text=String(body.text||"").trim().slice(0,200);
+   if(!text)return send(400,{error:"訊息不能空"});
+   db.chat.push({who:me.leader,sect:me.sect,text,at:Date.now()});bumpQuest(me,"chat",Date.now());
+   db.chat=db.chat.slice(-200);
+   await saveDb(db);return send(200,{ok:true});
+  }
+
+  if(path==="/api/attack"){
+   const now=Date.now();
+   const target=db.users[String(body.targetId||"")];
+   if(!target)return send(400,{error:"找不到這個宗門"});
+   me.allies??=[];target.allies??=[];
+   const gate=attackGate({...me,id:me.username},{...target,id:target.username},now);
+   if(!gate.ok)return send(400,{error:gate.reason});
+   applyIncome(me,now);
+   if(!target.npc)applyIncome(target,now); // NPC 無被動收入
+   const res=resolveAttack(me,target,Math.random());
+   me.lastAttackAt=now;bumpQuest(me,"attack",now); // 先進冷卻：重送請求不能重複搶錢
+   if(res.win){target.lingshi-=res.loot;me.lingshi+=res.loot;}
+   else me.disciples-=res.disciplesLost;
+   me.fame+=res.attFame;target.fame+=res.defFame;
+   const headline=res.win
+    ?`⚔️ ${me.sect} 攻打 ${target.sect} 大勝，搶得靈石 ${res.loot}！`
+    :`⚔️ ${me.sect} 攻打 ${target.sect} 敗退，折損弟子 ${res.disciplesLost}。`;
+   db.feed.unshift({headline,sect:me.sect,policy:"攻打"+target.sect,at:now});
+   db.feed=db.feed.slice(0,100);
+   if(!target.npc){
+    target.pending.push(res.win
+     ?`⚔️ ${me.sect} 掌門 ${me.leader} 攻打你的宗門，搶走靈石 ${res.loot}。你可以攻打回去或頒布政策反制。`
+     :`⚔️ ${me.sect} 掌門 ${me.leader} 攻打你的宗門，被你的弟子擊退了！`);
+    target.pending=target.pending.slice(-20);
    }
-   await saveDb(db);return send(200,{me:pubMe(me),result:r});
+   await saveDb(db);
+   return send(200,{me:pubMe(me),battle:{...res,chancePct:Math.round(res.chance*100),
+    targetSect:target.sect,headline}});
   }
-  if(path==="/api/hunt-retreat"){
+  if(path==="/api/ally"){
    const now=Date.now();
-   const r:any=retreatHunt(me,now);
-   if(r.error)return send(400,{error:r.error});
-   if(r.waves>=5){
-    db.feed.unshift({headline:`🐗 ${me.sect} 討伐妖獸連勝 ${r.waves} 波，全身而退領走獎勵靈石 ${r.got.lingshi}！`,
-     sect:me.sect,policy:"討伐妖獸",at:now});
+   const target=db.users[String(body.targetId||"")];
+   if(!target)return send(400,{error:"找不到這個宗門"});
+   me.allies??=[];target.allies??=[];me.allyRequests??=[];target.allyRequests??=[];
+   // 對方先申請過我：按結盟視同接受
+   const incoming=me.allyRequests.findIndex((r:any)=>r.fromId===target.username);
+   if(incoming>=0&&!target.npc){
+    me.allyRequests.splice(incoming,1);
+    if(!me.allies.includes(target.username))me.allies.push(target.username);
+    if(!target.allies.includes(me.username))target.allies.push(me.username);
+    db.feed.unshift({headline:`🤝 ${me.sect} 與 ${target.sect} 結為盟友，互不攻打！`,
+     sect:me.sect,policy:"結盟",at:now});
     db.feed=db.feed.slice(0,100);
+    target.pending.push(`🤝 ${me.sect} 掌門 ${me.leader} 接受了你的結盟申請，你們是盟友了。`);
+    target.pending=target.pending.slice(-20);bumpQuest(me,"ally",now);
+    await saveDb(db);
+    return send(200,{me:pubMe(me),allied:true,message:"已與 "+target.sect+" 結為盟友！"});
    }
-   await saveDb(db);return send(200,{me:pubMe(me),result:r});
-  }
-  if(path==="/api/quest-claim"){
-   const now=Date.now();
-   const r:any=claimQuest(me,String(body.id||""),now);
-   if(r.error)return send(400,{error:r.error});
-   await saveDb(db);return send(200,{me:pubMe(me),got:r.got,quest:r.quest});
-  }
-  if(path==="/api/quest-chest"){
-   const now=Date.now();
-   const r:any=claimChest(me,now);
-   if(r.error)return send(400,{error:r.error});
-   await saveDb(db);return send(200,{me:pubMe(me),got:r.got});
-  }
-  if(path==="/api/forge"){
-   const now=Date.now();applyIncome(me,now);
-   const r:any=forgeEquip(me,String(body.item||""),Math.random,now);
-   if(r.error)return send(400,{error:r.error});
-   await saveDb(db);return send(200,{me:pubMe(me),result:r});
-  }
-  if(path==="/api/recruit"){
-   const now=Date.now();applyIncome(me,now);
-   const r:any=recruitDisciples(me,Math.random,now);
-   if(r.error)return send(400,{error:r.error});
-   await saveDb(db);return send(200,{me:pubMe(me),result:r});
-  }
-  return send(404,{error:"unknown"});
- }catch(e){return send(500,{error:"伺服器錯誤"})}
-});
+   const gate=allyGate({...me,id:me.username},{...target,id:target.username});
+   if(!gate.ok)return send(400,{error:gate.reason});
+   if(target.npc){ // NPC：聲望>=100 自動接受（gate 已擋不足者）
+    if(!me.allies.includes(target.username))me.allies.push(target.username);
+    if(!target.allies.includes(me.username))target.allies.push(me.username);
+    db.feed.unshift({headline:`🤝 ${me.sect} 與 ${target.sect}（NPC）結為盟友，互不攻打！`,
+     sect:me.sect,policy:"結盟",at:now});
+    db.feed=db.feed.slice(0,100);bumpQuest(me,"ally",now);

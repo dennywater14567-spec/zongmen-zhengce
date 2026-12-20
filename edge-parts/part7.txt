@@ -1,3 +1,27 @@
+ else if(move==="puppet")dmg=Math.round(b.atk*0.92);              // 穩定中傷
+ else{healed=Math.min(b.maxHp-b.php,Math.round(b.maxHp*0.07));    // 格擋+小回血
+  b.php+=healed;b.guard=true;}
+ if(dmg>0){m.hp-=dmg;log.push((move==="sword"?"⚔️ 飛劍斬":"🤖 傀儡衝鋒")+"造成 "+dmg+" 傷害");}
+ if(healed>0||move==="armor")log.push("🛡️ 機關護甲格擋，回復 "+healed+" 血，下一次受傷減半");
+ if(m.hp<=0){ // 贏下這一波
+  const loot=waveLoot(b.wave,rng);mergeLoot(b.loot,loot);
+  log.push("🎉 擊敗第 "+b.wave+" 波"+m.name+"！累積獎勵靈石 "+b.loot.lingshi);
+  bumpQuest(u,"huntWave",now);
+  b.wave+=1;b.guard=false;b.monster=monsterForWave(b.wave,rng);
+  b.log=log.slice(-6);
+  return {battle:b,log,waveWon:true,loot};
+ }
+ let taken=Math.round(m.atk*(0.8+rng()*0.4));
+ if(b.guard){taken=Math.round(taken*0.5);b.guard=false;}
+ b.php-=taken;log.push(m.name+"反擊，你受 "+taken+" 傷害");
+ if(b.php<=0){ // 戰敗：累積獎勵減半結算
+  const got=settleLoot(u,b.loot,0.5);const waves=b.wave-1;
+  u.battle=null;
+  return {battle:null,log,defeated:true,waves,got,
+   message:"戰敗！打到第 "+b.wave+" 波倒下，累積獎勵減半領取。"};
+ }
+ b.log=log.slice(-6);
+ return {battle:b,log};
 }
 function retreatHunt(u,now){
  ensureGrind(u,now);
@@ -39,30 +63,3 @@ function questList(u,now){
  ensureGrind(u,now);
  return dailyQuests(u.quests.date).map(q=>({...q,
   progress:Math.min(q.target,u.quests.progress[q.type]||0),
-  done:(u.quests.progress[q.type]||0)>=q.target,
-  claimed:u.quests.claimed.includes(q.id)}));
-}
-function grantReward(u,reward,now){
- const got={};
- for(const k in reward){
-  if(k==="lingshi"){u.lingshi+=reward[k];got.lingshi=reward[k];}
-  else if(k==="stamina"){got.stamina=addStamina(u,reward[k],now);}
-  else if(MATERIALS[k]){u.materials[k]+=reward[k];got[k]=reward[k];}
- }
- return got;
-}
-function claimQuest(u,id,now){
- ensureGrind(u,now);
- const q=dailyQuests(u.quests.date).find(x=>x.id===id);
- if(!q)return {error:"找不到這個委託（可能已跨日刷新）"};
- if(u.quests.claimed.includes(id))return {error:"這個委託獎勵已領過"};
- if((u.quests.progress[q.type]||0)<q.target)return {error:"委託還沒完成："+q.text};
- u.quests.claimed.push(id);
- return {got:grantReward(u,q.reward,now),quest:q};
-}
-function claimChest(u,now){
- ensureGrind(u,now);
- const list=questList(u,now);
- if(list.some(q=>!q.claimed))return {error:"10 個委託獎勵都領完才能開寶箱（已領 "+
-  list.filter(q=>q.claimed).length+"/10）"};
- if(u.quests.chestClaimed)return {error:"今日寶箱已開過"};

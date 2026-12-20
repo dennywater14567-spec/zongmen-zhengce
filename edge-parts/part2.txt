@@ -1,3 +1,6 @@
+  else if(elapsed>0){const gain=Math.floor(elapsed/3600000*rate);
+   u.lingshi+=gain;u.lastIncomeAt+=gain*3600000/rate;total+=gain;}
+ }
  return total+applyPolicyYield(u,now).lingshi+applyBuildingYield(u,now).lingshi;
 }
 // 生效政策持續收益：依頒布時 AI 判定的變化量換算每小時收益（與前端引擎相同）
@@ -12,21 +15,25 @@ function policyYield(delta:any,policyYieldPct?:number){
 }
 function applyPolicyYield(u:any,now:number){
  const total:any={lingshi:0,disciples:0,power:0,fame:0};
- const levelMult=1+sectLevel(u.fame).bonusPct/100; // 宗門等級：政策靈石收益加成
- for(const p of u.policies||[]){
-  if(!p.yield){p.yield={lingshi:36,disciples:0,power:0,fame:0};p.yieldV2=true;p.lastYieldAt=now;p.yieldAcc={};continue;}
-  if(!p.lastYieldAt){p.lastYieldAt=now;continue;}
+ const levelMult=1+sectLevel(u.fame).bonusPct/100; // 宗門等級：政策靈石收益加成（疊在位序倍率之上）
+ const settle=(p,rate,endAt)=>{
+  if(!p.yield){p.yield={lingshi:36,disciples:0,power:0,fame:0};p.yieldV2=true;p.lastYieldAt=now;p.yieldAcc={};return;}
+  if(!p.lastYieldAt){p.lastYieldAt=now;return;}
   if(p.yield&&p.yield.lingshi===12&&!p.yieldV2){p.yield.lingshi=36;p.yieldV2=true;} // 舊收益自動變3倍
-  const hours=Math.min(72,(now-p.lastYieldAt)/3600000); // 最多累積 72 小時
-  if(hours<=0)continue;
+  const until=Math.min(now,endAt||now);
+  const hours=Math.min(72,(until-p.lastYieldAt)/3600000); // 最多累積 72 小時；詔令只算到到期時刻
+  if(hours<=0){if(endAt&&now>=endAt)p.lastYieldAt=endAt;return;}
   p.yieldAcc=p.yieldAcc||{};
   for(const k of KEYS){
-   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0)*(k==="lingshi"?levelMult:1);
+   p.yieldAcc[k]=(p.yieldAcc[k]||0)+hours*(p.yield[k]||0)*rate*(k==="lingshi"?levelMult:1);
    const g=Math.floor(p.yieldAcc[k]);p.yieldAcc[k]-=g;
    u[k]=(u[k]||0)+g;total[k]+=g;
   }
-  p.lastYieldAt=now;
- }
+  p.lastYieldAt=until;
+ };
+ (u.policies||[]).forEach((p,i)=>settle(p,slotRateForIndex(i),null)); // 主政策依位序倍率
+ for(const d of u.decrees||[])settle(d,DECREE_RATE,d.expiresAt||now); // 詔令五成、到期止算
+ if(u.decrees)u.decrees=u.decrees.filter(d=>!d.expiresAt||d.expiresAt>now); // 到期自動移除
  return total;
 }
 
@@ -56,13 +63,3 @@ function validateBuildings(list:any){
   out.push(c);
  }
  return out;
-}
-function buildingEffects(u:any){
- const e:any={lingshiYield:0,passiveBonus:0,disciplesYield:0,powerYield:0,fameYield:0,policyYieldPct:0,cooldownCut:0};
- for(const b of u.buildings||[])if(b.level>0&&e[b.kind]!==undefined)e[b.kind]+=b.value*b.level;
- return e;
-}
-function effectiveCooldownMs(u:any){
- return Math.max(10000,COOLDOWN_MS-buildingEffects(u).cooldownCut*1000);
-}
-function buildCost(b:any){

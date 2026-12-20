@@ -1,3 +1,13 @@
+}
+function buildingEffects(u:any){
+ const e:any={lingshiYield:0,passiveBonus:0,disciplesYield:0,powerYield:0,fameYield:0,policyYieldPct:0,cooldownCut:0};
+ for(const b of u.buildings||[])if(b.level>0&&e[b.kind]!==undefined)e[b.kind]+=b.value*b.level;
+ return e;
+}
+function effectiveCooldownMs(u:any){
+ return Math.max(10000,COOLDOWN_MS-buildingEffects(u).cooldownCut*1000);
+}
+function buildCost(b:any){
  return b.level>=BUILDING_MAX_LEVEL?null:Math.round(b.cost*Math.pow(1.8,b.level));
 }
 function applyBuildingYield(u:any,now:number){
@@ -40,29 +50,16 @@ function sectLevel(fame:any){
   nextTitle:next?next.title:null,nextFame:next?next.fame:null,
   fameToNext:next?next.fame-f:0};
 }
-function policyLingshiRate(sect:any){ // 含等級加成的政策靈石收益/小時
+function policyLingshiRate(sect:any,now?:any){ // 政策靈石收益/小時：位序倍率（詔令五成）x 等級加成，與結算一致
  const mult=1+sectLevel(sect.fame).bonusPct/100;
- return (sect.policies||[]).reduce((a:number,p:any)=>a+((p.yield&&p.yield.lingshi)||36)*mult,0);
+ const main=(sect.policies||[]).reduce((a:number,p:any,i:number)=>a+((p.yield&&p.yield.lingshi)||36)*slotRateForIndex(i)*mult,0);
+ const decree=activeDecrees(sect,now||Date.now()).reduce((a:number,p:any)=>a+((p.yield&&p.yield.lingshi)||0)*DECREE_RATE*mult,0);
+ return main+decree;
 }
-function hourlyLingshi(sect:any){ // 畫面顯示的總收益/小時（被動+建築+政策含等級加成）
+function hourlyLingshi(sect:any,now?:any){ // 畫面顯示的總收益/小時（被動+建築+政策含等級加成）
  return Math.round(60+buildingEffects(sect).passiveBonus+buildingEffects(sect).lingshiYield
-  +policyLingshiRate(sect));
+  +policyLingshiRate(sect,now));
 }
 const WORLD_EVENTS=[
  {name:"靈石礦脈出世",icon:"⛏️",desc:"深山靈石礦脈出世，各宗搶著開採",
   hint:"政策提到礦脈、開採、靈石、靈脈",keywords:["礦","開採","靈石","靈脈","挖"]},
- {name:"妖獸潮",icon:"🐗",desc:"妖獸潮衝擊山門，守山獵妖的宗門大出風頭",
-  hint:"政策提到妖獸、獵妖、守山、討伐",keywords:["妖獸","獸潮","獵妖","守山","護山","討伐","防禦","妖"]},
- {name:"正魔大戰",icon:"⚔️",desc:"正魔兩道開戰，站隊結盟的宗門聲勢大漲",
-  hint:"政策提到正道、魔道、宣戰、結盟、征伐",keywords:["正道","魔道","宣戰","結盟","聯盟","征伐","攻打","戰"]},
- {name:"秘境開啟",icon:"🗺️",desc:"上古秘境開啟，探險尋寶正是時候",
-  hint:"政策提到秘境、探險、尋寶、遺跡",keywords:["秘境","探險","尋寶","遺跡","洞府","探秘"]},
- {name:"丹藥大會",icon:"💊",desc:"丹藥大會開幕，丹藥藥材價格翻倍",
-  hint:"政策提到丹藥、煉丹、藥材",keywords:["丹","藥","煉丹","藥材"]},
- {name:"飛劍大賽",icon:"🗡️",desc:"飛劍大賽開打，劍修宗門萬眾矚目",
-  hint:"政策提到飛劍、劍術、演武、御劍",keywords:["飛劍","劍","演武","御劍","比劍"]},
- {name:"天降祥瑞",icon:"🌈",desc:"天降祥瑞，廣收弟子、講道傳法最得人心",
-  hint:"政策提到招募、收徒、弟子、講道、慶典",keywords:["祥瑞","祭天","祈福","慶典","招募","收徒","廣收","弟子","講道","傳道"]},
- {name:"商隊雲集",icon:"🏪",desc:"各路商隊雲集坊市，做生意收費的宗門賺翻了",
-  hint:"政策提到商貿、通商、坊市、快遞、租賃、收費",keywords:["商","貿易","通商","坊市","快遞","運費","收費","租賃","出租","票號","匯兌","賣","買"]}];
-function taipeiDateStr(now:any){

@@ -1,3 +1,24 @@
+  if(gained>0){s.v=Math.min(STAMINA_MAX,s.v+gained);
+   s.at=s.v>=STAMINA_MAX?now:s.at+gained*STAMINA_REGEN_MS;}
+ }else s.at=now;
+ return {v:s.v,max:STAMINA_MAX,
+  nextInSec:s.v>=STAMINA_MAX?0:Math.ceil((STAMINA_REGEN_MS-(now-s.at))/1000),
+  fullInSec:s.v>=STAMINA_MAX?0:Math.ceil(((STAMINA_MAX-s.v)*STAMINA_REGEN_MS-(now-s.at))/1000)};
+}
+function addStamina(u,n,now){const st=staminaState(u,now);
+ u.stamina.v=Math.min(STAMINA_MAX,st.v+n);if(u.stamina.v>=STAMINA_MAX)u.stamina.at=now;
+ return u.stamina.v;}
+const MONSTER_NAMES=["赤眼妖狼","鐵甲野豬","毒霧蜘蛛","山魈","玄水蟒","烈焰獅","石魔","九尾狐妖","雷翼雕","吞天獸"];
+function monsterForWave(wave,rng){
+ const hp=Math.round(100*Math.pow(1.30,wave-1)+wave*12);
+ const atk=Math.round(12*Math.pow(1.18,wave-1)+wave*2);
+ return {name:MONSTER_NAMES[Math.min(MONSTER_NAMES.length-1,
+   Math.floor(rng()*3)+Math.min(7,wave-1))],hp,maxHp:hp,atk};
+}
+function playerBattleStats(u){ // 跟宗門戰力（含裝備加成，已計入 power）掛鉤
+ const p=u.power||100;
+ return {maxHp:Math.round(100+p*0.45),atk:Math.round(16+p*0.11)};
+}
 function emptyLoot(){return {lingshi:0,disciples:0,power:0,
  materials:{xuantie:0,lingmu:0,neidan:0,xuanjing:0}};}
 function waveLoot(wave,rng){
@@ -42,27 +63,3 @@ function huntMove(u,move,rng,now){
  const m=b.monster,log=[];
  let dmg=0,healed=0;
  if(move==="sword")dmg=Math.round(b.atk*(0.85+rng()*0.75));       // 高傷有波動
- else if(move==="puppet")dmg=Math.round(b.atk*0.92);              // 穩定中傷
- else{healed=Math.min(b.maxHp-b.php,Math.round(b.maxHp*0.07));    // 格擋+小回血
-  b.php+=healed;b.guard=true;}
- if(dmg>0){m.hp-=dmg;log.push((move==="sword"?"⚔️ 飛劍斬":"🤖 傀儡衝鋒")+"造成 "+dmg+" 傷害");}
- if(healed>0||move==="armor")log.push("🛡️ 機關護甲格擋，回復 "+healed+" 血，下一次受傷減半");
- if(m.hp<=0){ // 贏下這一波
-  const loot=waveLoot(b.wave,rng);mergeLoot(b.loot,loot);
-  log.push("🎉 擊敗第 "+b.wave+" 波"+m.name+"！累積獎勵靈石 "+b.loot.lingshi);
-  bumpQuest(u,"huntWave",now);
-  b.wave+=1;b.guard=false;b.monster=monsterForWave(b.wave,rng);
-  b.log=log.slice(-6);
-  return {battle:b,log,waveWon:true,loot};
- }
- let taken=Math.round(m.atk*(0.8+rng()*0.4));
- if(b.guard){taken=Math.round(taken*0.5);b.guard=false;}
- b.php-=taken;log.push(m.name+"反擊，你受 "+taken+" 傷害");
- if(b.php<=0){ // 戰敗：累積獎勵減半結算
-  const got=settleLoot(u,b.loot,0.5);const waves=b.wave-1;
-  u.battle=null;
-  return {battle:null,log,defeated:true,waves,got,
-   message:"戰敗！打到第 "+b.wave+" 波倒下，累積獎勵減半領取。"};
- }
- b.log=log.slice(-6);
- return {battle:b,log};

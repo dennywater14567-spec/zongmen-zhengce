@@ -7,7 +7,7 @@ const html = fs.readFileSync(path.join(root, "docs/index.html"), "utf8");
 const m = html.match(/\/\*ENGINE-START\*\/([\s\S]*?)\/\*ENGINE-END\*\//);
 if (!m) { console.error("找不到引擎段"); process.exit(1); }
 const engine = new Function(m[1] + `
- return {START,CAPS,FLOORS,KEYS,MAX_POLICIES,COOLDOWN_MS,POLICY_MAX,SHIELD_MS,NPC_SECTS,policyYield,applyPolicyYield,yieldText,
+ return {START,CAPS,FLOORS,KEYS,COOLDOWN_MS,POLICY_MAX,SHIELD_MS,NPC_SECTS,policyYield,applyPolicyYield,yieldText,
   newSect,clampDelta,applyToSect,passiveGain,applyIncome,policyGate,repealPolicy,
   parseAIJSON,validateAIResult,buildPrompt,makeTrialState,serializeTrial,parseTrial,countSects,
   BUILDING_KINDS,BUILDING_MAX_LEVEL,BUILDING_REGEN_COST,clampBuilding,validateBuildings,buildingEffects,
@@ -18,7 +18,7 @@ const engine = new Function(m[1] + `
   attackGate,allyGate,STAMINA_MAX,HUNT_COST,MATERIALS,EQUIP_ITEMS,equipBonusAt,equipPowerBonus,forgeCost,
   talentFromDisciples,syncTalent,ensureGrind,staminaState,monsterForWave,playerBattleStats,startHunt,huntMove,
   retreatHunt,dailyQuests,bumpQuest,questList,claimQuest,claimChest,forgeEquip,recruitDisciples,rewardText,
-  RECRUIT_COST,QUEST_CHEST};`)();
+  RECRUIT_COST,QUEST_CHEST,BASE_POLICY_SLOTS,MAX_DECREES,DECREE_MS,DECREE_RATE,slotRateForIndex,councilBuilding,councilSlots,policySlots,ensureSlots,activeDecrees,scaleSelfDelta,scaleTargetDelta,effectiveYieldText};`)();
 const E = engine;
 let pass = 0, fail = 0;
 function ok(cond, name) {
@@ -223,7 +223,7 @@ const ts = fs.readFileSync(path.join(root, "supabase/functions/zongmen/index.ts"
 for (const s of ["lingshi:[-250,400]", "disciples:[-10,30]", "power:[-15,40]", "fame:[-15,30]",
                  "lingshi:[-120,200]", "disciples:[-8,15]", "power:[-12,20]", "fame:[-12,20]",
                  "u.lingshi+=rate*72", "elapsed/3600000*rate",
-                 "MAX_POLICIES=3", "COOLDOWN_MS=30000", "POLICY_MAX=80", "SHIELD_MS=86400000",
+                 "BASE_POLICY_SLOTS=3", "MAX_DECREES=2", "DECREE_RATE=0.5", "COOLDOWN_MS=30000", "POLICY_MAX=80", "SHIELD_MS=86400000",
                  "lingshi:1000,disciples:50,power:100,fame:0", "zongmen_store"])
   ok(ts.includes(s), "後端含 " + s);
 for (const ep of ["/api/guest", "/api/register", "/api/login", "/api/claim",
@@ -423,7 +423,9 @@ ok(!!featHtml, "前端有 FEATURES 段");
 const backendFeat = new Function(
   "const CAPS={self:{lingshi:[-250,400]}};const SHIELD_MS=86400000;" +
   "function buildingEffects(){return {passiveBonus:0,lingshiYield:0};}" +
-  featSrc[1].replace(/:any/g, "").replace("(a:number,p)", "(a,p)").replace("(k:string)", "k") +
+  "const DECREE_RATE=0.5;function slotRateForIndex(i){return i<3?1:i===3?0.8:i===4?0.7:0.6;}" +
+  "function activeDecrees(s,n){return (s.decrees||[]).filter(d=>!d.expiresAt||d.expiresAt>n);}" +
+  featSrc[1].replace(/:(any|number|string)/g, "").replace(/now\?/g, "now") +
   " return {sectLevel,dailyEvent,eventMatches,eventBoostSelfDelta,attackChance,resolveAttack,attackGate,allyGate,LEVELS,WORLD_EVENTS};")();
 eq(backendFeat.sectLevel(258), E.sectLevel(258), "後端等級判定與前端一致");
 eq(backendFeat.dailyEvent(now).name, E.dailyEvent(now).name, "後端今日事件與前端一致");
@@ -578,6 +580,125 @@ for (const s of ["/api/hunt-start", "/api/hunt-move", "/api/hunt-retreat", "/api
 for (const s of ["討伐妖獸（手動戰鬥）", "每日委託", "弟子培養與裝備鍛造", "撤退領獎",
                  "飛劍斬", "傀儡衝鋒", "機關護甲", "開每日寶箱", "招募弟子"])
   ok(html.includes(s), "前端有 " + s);
+
+
+console.log("== 政策位擴充：等級/建築/詔令 ==");
+const slotSect = (fame, councilLv) => {
+  const s = { ...E.newSect("夜袍客", "天工門", "中立", now), fame };
+  if (councilLv != null) E.councilBuilding(s).level = councilLv;
+  return s;
+};
+eq(E.policySlots(slotSect(0)).total, 3, "無名小宗主政策位3");
+eq(E.policySlots(slotSect(200)).total, 4, "地方名門主政策位4（杜曜安立刻能頒第4條）");
+eq(E.policySlots(slotSect(500)).total, 5, "一方霸主主政策位5");
+eq(E.policySlots(slotSect(1000)).total, 6, "巨擘主政策位6");
+eq(E.policySlots(slotSect(2000)).total, 7, "仙朝主政策位7");
+eq(E.policySlots(slotSect(199)).total, 3, "聲望199未解鎖第4位");
+eq([E.policySlots(slotSect(0, 2)).buildingSlots, E.policySlots(slotSect(0, 3)).buildingSlots,
+    E.policySlots(slotSect(0, 5)).buildingSlots], [0, 1, 2], "議事堂3級+1位、5級+2位");
+eq(E.policySlots(slotSect(2000, 5)).total, 9, "總上限=等級7+建築2=9");
+eq(E.councilBuilding(slotSect(0)).name, "議事廳", "中立宗門議事堂命名");
+eq(E.councilBuilding({ ...E.newSect("甲", "乙宗", "魔道", now) }).name, "魔議殿", "魔道宗門議事堂命名");
+const councilSect = slotSect(0);
+eq(E.councilBuilding(councilSect).cost, 600, "議事堂造價600（與建築曲線一致）");
+eq(E.buildCost(E.councilBuilding(councilSect)), 600, "議事堂建造費用600");
+E.councilBuilding(councilSect).level = 2;
+eq(E.buildCost(E.councilBuilding(councilSect)), Math.round(600 * Math.pow(1.8, 2)), "議事堂升級費用1.8倍曲線");
+ok(E.buildingEffectText(E.councilBuilding(councilSect)).includes("主政策位"), "議事堂效果文字顯示加位");
+ok(E.clampBuilding({ name: "議事堂", desc: "x", kind: "policySlots", value: 1, cost: 600 }) === null,
+   "AI 不能生成 policySlots 建築（固定建築防作弊）");
+let gateSect = slotSect(292);
+gateSect.policies = [{ text: "一", at: now }, { text: "二", at: now }, { text: "三", at: now }];
+ok(E.policyGate(gateSect, now, "main").ok, "地方名門已有3條仍可頒第4條");
+gateSect.policies.push({ text: "四", at: now });
+const fullGate = E.policyGate(gateSect, now, "main");
+ok(!fullGate.ok && fullGate.reason.includes("等級4+建築0") && fullGate.reason.includes("一方霸主")
+   && fullGate.reason.includes("議事堂"), "主政策滿擋下並顯示等級/建築/下一解鎖");
+let dropSect = slotSect(100);
+dropSect.policies = [1, 2, 3, 4].map(i => ({ text: "政" + i, at: now }));
+ok(!E.policyGate(dropSect, now, "main").ok && dropSect.policies.length === 4,
+   "聲望掉級超額不刪政策、擋新頒");
+eq([0, 1, 2, 3, 4, 5, 8].map(i => E.slotRateForIndex(i)),
+   [1, 1, 1, 0.8, 0.7, 0.6, 0.6], "位序倍率100/100/100/80/70/60/60");
+eq(E.scaleSelfDelta({ lingshi: 200, disciples: 10, power: -10, fame: 5 }, 0.8),
+   { lingshi: 160, disciples: 8, power: -10, fame: 4 }, "即時正收益80%、代價不打折");
+eq(E.scaleTargetDelta({ lingshi: -100, disciples: -10, power: 10, fame: 0 }, 0.5),
+   { lingshi: -50, disciples: -5, power: 5, fame: 0 }, "對方影響依倍率往零縮");
+const yieldSect = (n, fame) => ({ ...slotSect(fame || 0),
+  policies: Array.from({ length: n }, (_, i) => ({ text: "政" + i, at: now,
+    yield: { lingshi: 100, disciples: 0, power: 0, fame: 0 }, lastYieldAt: now, yieldAcc: {} })) });
+eq(E.applyPolicyYield(yieldSect(3), now + 10 * 3600000).lingshi, 3000, "既有3條收益100%不變");
+eq(E.applyPolicyYield(yieldSect(4), now + 10 * 3600000).lingshi, 3800, "第4條結算80%（3000+800）");
+eq(E.applyPolicyYield(yieldSect(6), now + 10 * 3600000).lingshi, 5100, "第5條70%第6條60%結算");
+eq(E.applyPolicyYield(yieldSect(4, 200), now + 10 * 3600000).lingshi, 4180,
+   "倍率疊等級加成：3800x1.1=4180");
+let wash = yieldSect(4);
+E.applyPolicyYield(wash, now + 3600000);
+const washRep = E.repealPolicy(wash, 0, "main");
+wash = washRep.me; wash.policies.forEach(p => p.lastYieldAt = now + 3600000);
+eq(E.slotRateForIndex(wash.policies.length), 0.8, "廢止後新頒仍佔第4位80%，不能洗成100%");
+eq(E.applyPolicyYield(wash, now + 11 * 3600000).lingshi, 3000, "遞補後3條100%結算正確");
+let decreeSect = slotSect(292);
+decreeSect.decrees = [{ text: "詔令", at: now, expiresAt: now + E.DECREE_MS,
+  yield: { lingshi: 100, disciples: 2, power: 0, fame: 0 }, lastYieldAt: now, yieldAcc: {} }];
+eq(E.applyPolicyYield(decreeSect, now + 10 * 3600000).lingshi, 550,
+   "詔令收益五成疊等級+10%：100x0.5x1.1x10=550");
+let decreeSect2 = slotSect(0);
+decreeSect2.decrees = [{ text: "詔令", at: now, expiresAt: now + E.DECREE_MS,
+  yield: { lingshi: 100, disciples: 0, power: 0, fame: 0 }, lastYieldAt: now, yieldAcc: {} }];
+eq(E.applyPolicyYield(decreeSect2, now + 72 * 3600000).lingshi, 1200,
+   "詔令只結算到24小時到期（100x0.5x24=1200，不超發）");
+eq(decreeSect2.decrees.length, 0, "詔令到期自動移除");
+let decreeGateSect = slotSect(0);
+decreeGateSect.decrees = [1, 2].map(i => ({ text: "詔" + i, at: now, expiresAt: now + E.DECREE_MS }));
+ok(!E.policyGate(decreeGateSect, now, "decree").ok, "詔令滿2條擋下");
+decreeGateSect.decrees = [{ text: "舊詔", at: now - E.DECREE_MS, expiresAt: now - 1000 }];
+ok(E.policyGate(decreeGateSect, now, "decree").ok, "詔令到期後空出位子");
+decreeGateSect.lastDecreeAt = now;
+const dcd = E.policyGate(decreeGateSect, now + 10000, "decree");
+ok(!dcd.ok && dcd.waitSec === 20, "詔令獨立冷卻30秒");
+ok(E.policyGate({ ...slotSect(0), lastDecreeAt: now }, now + 10000, "main").ok,
+   "主政策與詔令冷卻互不影響");
+const decreeRep = E.repealPolicy(decreeSect, 0, "decree");
+ok(decreeRep && decreeRep.me.decrees.length === 0, "詔令可提前廢止");
+const evDelta = E.eventBoostSelfDelta({ lingshi: 100, disciples: 10 }, true).delta;
+eq(E.scaleSelfDelta(evDelta, E.DECREE_RATE).lingshi, 100, "詔令命中事件：100加倍200再五成=100");
+eq(E.scaleSelfDelta(E.eventBoostSelfDelta({ lingshi: 100 }, false).delta, E.DECREE_RATE).lingshi, 50,
+   "詔令未命中事件五成");
+const rateSect = yieldSect(4, 200);
+rateSect.decrees = [{ text: "詔", at: now, expiresAt: now + E.DECREE_MS,
+  yield: { lingshi: 100, disciples: 0, power: 0, fame: 0 }, lastYieldAt: now, yieldAcc: {} }];
+eq(Math.round(E.policyLingshiRate(rateSect, now)), 473, "政策收益顯示含位序/詔令/等級：(380+50)x1.1=473/時");
+eq(E.hourlyLingshi(rateSect, now), 533, "總收益顯示=被動60+473=533/時");
+eq(E.applyPolicyYield(rateSect, now + 10 * 3600000).lingshi, 4730, "10小時結算=顯示473x10，顯示與入帳一致");
+ok(E.effectiveYieldText({ yield: { lingshi: 100, power: 2 } }, 0.8, 10).includes("88"),
+   "單條收益顯示含倍率與等級加成");
+const oldSlotSect = { leader: "夜袍客", sect: "天工門", faction: "中立", lingshi: 4902,
+  disciples: 213, power: 368, fame: 313, policies: [1, 2, 3].map(i => ({ text: "舊" + i, at: now,
+  yield: { lingshi: 90, disciples: 0, power: 0, fame: 0 }, lastYieldAt: now, yieldAcc: {} })),
+  buildings: [{ name: "飛劍坊", desc: "x", kind: "powerYield", value: 2, cost: 800, level: 1, lastYieldAt: now, yieldAcc: {} }] };
+E.ensureSlots(oldSlotSect);
+eq([oldSlotSect.decrees.length, oldSlotSect.buildings.length, E.policySlots(oldSlotSect).total],
+   [0, 2, 4], "舊宗門補詔令欄位+議事堂、既有建築保留、地方名門4位");
+E.ensureSlots(oldSlotSect);
+eq(oldSlotSect.buildings.length, 2, "ensureSlots 冪等不重複加議事堂");
+const oldTrial2 = E.parseTrial(JSON.stringify({ me: { ...oldSlotSect, buildings: oldSlotSect.buildings.slice(0, 1) },
+  npcs: E.NPC_SECTS, feed: [] }));
+eq(E.policySlots(oldTrial2.me).total, 4, "舊試玩存檔補政策位不壞");
+
+console.log("== 政策位後端一致性 ==");
+const slotSrc = ts.match(/\/\*SLOT-START\*\/([\s\S]*?)\/\*SLOT-END\*\//);
+const slotHtml = html.match(/\/\*SLOT-START\*\/([\s\S]*?)\/\*SLOT-END\*\//);
+ok(!!slotSrc && !!slotHtml, "前後端都有 SLOT 段");
+eq(slotSrc[1], slotHtml[1], "前後端 SLOT 引擎完全相同");
+for (const s of ['body.kind==="decree"', "slotRateForIndex(me.policies.length)",
+                 "scaleSelfDelta(boosted.delta,rate)", "expiresAt:now+DECREE_MS",
+                 "activeDecrees(me,now).length>=MAX_DECREES", "ensureSlots(me)",
+                 'body.kind==="decree"?"decrees":"policies"'])
+  ok(ts.includes(s), "後端含 " + s);
+for (const s of ["主政策", "臨時詔令", "議事堂", "收益倍率依位序", "kindSel", "data-repeal-decree"])
+  ok(html.includes(s), "前端有 " + s);
+ok(!html.includes("MAX_POLICIES") && !ts.includes("MAX_POLICIES"), "舊上限3常數已移除");
 
 console.log(`\n結果：${pass} 通過，${fail} 失敗`);
 process.exit(fail ? 1 : 0);

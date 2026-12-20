@@ -1,0 +1,65 @@
+    await saveDb(db);
+    return send(200,{me:pubMe(me),allied:true,message:target.sect+" 接受結盟，你們是盟友了！"});
+   }
+   target.allyRequests.push({fromId:me.username,fromSect:me.sect,fromLeader:me.leader,at:now});
+   target.pending.push(`🤝 ${me.sect} 掌門 ${me.leader} 向你提出結盟申請，登入後可在宗門頁接受或拒絕。`);
+   target.pending=target.pending.slice(-20);
+   await saveDb(db);
+   return send(200,{me:pubMe(me),pending:true,
+    message:"已向 "+target.sect+" 送出結盟申請，等對方掌門回覆。"});
+  }
+  if(path==="/api/ally-respond"){
+   const now=Date.now();
+   me.allies??=[];me.allyRequests??=[];
+   const fromId=String(body.fromId||"");
+   const idx=me.allyRequests.findIndex((r:any)=>r.fromId===fromId);
+   if(idx<0)return send(400,{error:"找不到這份結盟申請"});
+   const req=me.allyRequests.splice(idx,1)[0];
+   const other=db.users[fromId];
+   if(body.accept&&other){
+    other.allies??=[];
+    if(!me.allies.includes(fromId))me.allies.push(fromId);
+    if(!other.allies.includes(me.username))other.allies.push(me.username);
+    db.feed.unshift({headline:`🤝 ${me.sect} 與 ${other.sect} 結為盟友，互不攻打！`,
+     sect:me.sect,policy:"結盟",at:now});
+    db.feed=db.feed.slice(0,100);
+    bumpQuest(me,"ally",now);
+    if(!other.npc){other.pending.push(`🤝 ${me.sect} 掌門 ${me.leader} 接受了你的結盟申請，你們是盟友了。`);
+     other.pending=other.pending.slice(-20);}
+    await saveDb(db);
+    return send(200,{me:pubMe(me),allied:true,message:"已與 "+other.sect+" 結為盟友！"});
+   }
+   if(other&&!other.npc){other.pending.push(`🤝 ${me.sect} 掌門 ${me.leader} 婉拒了你的結盟申請。`);
+    other.pending=other.pending.slice(-20);}
+   await saveDb(db);
+   return send(200,{me:pubMe(me),allied:false,message:"已拒絕 "+req.fromSect+" 的結盟申請。"});
+  }
+
+  if(path==="/api/hunt-start"){
+   const now=Date.now();applyIncome(me,now);
+   const r:any=startHunt(me,now,Math.random);
+   if(r.error)return send(400,{error:r.error});
+   await saveDb(db);return send(200,{me:pubMe(me),battle:r.battle});
+  }
+  if(path==="/api/hunt-move"){
+   const now=Date.now();
+   const r:any=huntMove(me,String(body.move||""),Math.random,now);
+   if(r.error)return send(400,{error:r.error});
+   if(r.defeated){
+    db.feed.unshift({headline:`🐗 ${me.sect} 討伐妖獸打到第 ${r.waves+1} 波敗退，獎勵減半領取。`,
+     sect:me.sect,policy:"討伐妖獸",at:now});
+    db.feed=db.feed.slice(0,100);
+   }
+   await saveDb(db);return send(200,{me:pubMe(me),result:r});
+  }
+  if(path==="/api/hunt-retreat"){
+   const now=Date.now();
+   const r:any=retreatHunt(me,now);
+   if(r.error)return send(400,{error:r.error});
+   if(r.waves>=5){
+    db.feed.unshift({headline:`🐗 ${me.sect} 討伐妖獸連勝 ${r.waves} 波，全身而退領走獎勵靈石 ${r.got.lingshi}！`,
+     sect:me.sect,policy:"討伐妖獸",at:now});
+    db.feed=db.feed.slice(0,100);
+   }
+   await saveDb(db);return send(200,{me:pubMe(me),result:r});
+  }

@@ -1,3 +1,18 @@
+ {name:"妖獸潮",icon:"🐗",desc:"妖獸潮衝擊山門，守山獵妖的宗門大出風頭",
+  hint:"政策提到妖獸、獵妖、守山、討伐",keywords:["妖獸","獸潮","獵妖","守山","護山","討伐","防禦","妖"]},
+ {name:"正魔大戰",icon:"⚔️",desc:"正魔兩道開戰，站隊結盟的宗門聲勢大漲",
+  hint:"政策提到正道、魔道、宣戰、結盟、征伐",keywords:["正道","魔道","宣戰","結盟","聯盟","征伐","攻打","戰"]},
+ {name:"秘境開啟",icon:"🗺️",desc:"上古秘境開啟，探險尋寶正是時候",
+  hint:"政策提到秘境、探險、尋寶、遺跡",keywords:["秘境","探險","尋寶","遺跡","洞府","探秘"]},
+ {name:"丹藥大會",icon:"💊",desc:"丹藥大會開幕，丹藥藥材價格翻倍",
+  hint:"政策提到丹藥、煉丹、藥材",keywords:["丹","藥","煉丹","藥材"]},
+ {name:"飛劍大賽",icon:"🗡️",desc:"飛劍大賽開打，劍修宗門萬眾矚目",
+  hint:"政策提到飛劍、劍術、演武、御劍",keywords:["飛劍","劍","演武","御劍","比劍"]},
+ {name:"天降祥瑞",icon:"🌈",desc:"天降祥瑞，廣收弟子、講道傳法最得人心",
+  hint:"政策提到招募、收徒、弟子、講道、慶典",keywords:["祥瑞","祭天","祈福","慶典","招募","收徒","廣收","弟子","講道","傳道"]},
+ {name:"商隊雲集",icon:"🏪",desc:"各路商隊雲集坊市，做生意收費的宗門賺翻了",
+  hint:"政策提到商貿、通商、坊市、快遞、租賃、收費",keywords:["商","貿易","通商","坊市","快遞","運費","收費","租賃","出租","票號","匯兌","賣","買"]}];
+function taipeiDateStr(now:any){
  return new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Taipei",
   year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(now));
 }
@@ -48,21 +63,3 @@ function attackGate(me:any,target:any,now:any){
 }
 function allyGate(me:any,target:any){
  if(!target)return {ok:false,reason:"找不到這個宗門"};
- const myId=me.id||me.username,tgId=target.id||target.username;
- if(target===me||(myId&&tgId&&myId===tgId))return {ok:false,reason:"不能跟自己結盟"};
- if((me.allies||[]).includes(tgId))return {ok:false,reason:"已經是盟友了"};
- if(target.npc&&(me.fame||0)<ALLY_NPC_FAME)
-  return {ok:false,reason:"聲望要 "+ALLY_NPC_FAME+" 才能與 NPC 結盟（你目前 "+(me.fame||0)+"）"};
- const reqFrom=target.allyRequestsFrom||(target.allyRequests||[]).map((r:any)=>r.fromId);
- if(reqFrom.includes(myId))return {ok:false,reason:"已送出結盟申請，等對方回覆"};
- return {ok:true,reason:""};
-}
-/*FEATURES-END*/
-/*GRIND-START*/
-// ===== 肝度系統：討伐妖獸 / 每日委託 / 弟子培養與裝備鍛造（前後端同一組數字）=====
-const STAMINA_MAX=100,STAMINA_REGEN_MS=300000,HUNT_COST=10; // 體力上限100、每5分鐘回1、討伐一次扣10
-const MATERIALS={xuantie:{name:"玄鐵",icon:"⛏️"},lingmu:{name:"靈木",icon:"🪵"},
- neidan:{name:"妖獸內丹",icon:"🔮"},xuanjing:{name:"玄晶",icon:"💠"}};
-const EQUIP_ITEMS={sword:{name:"飛劍",icon:"🗡️"},armor:{name:"護甲",icon:"🛡️"},arm:{name:"機關臂",icon:"🦾"}};
-const EQUIP_MAX_LEVEL=10;
-function equipBonusAt(level){ // 單件裝備該等級的總戰力加成（增量8,10,12,…）

@@ -1,68 +1,65 @@
-   if(me.lingshi<cost)return send(400,{error:"靈石不足：需要 "+cost+"，你只有 "+me.lingshi});
-   me.lingshi-=cost;b.level+=1;b.lastYieldAt=now;bumpQuest(me,"build",now);
-   await saveDb(db);return send(200,{me:pubMe(me),building:b,cost});
+  if(path==="/api/login"){
+   const u=db.users[String(body.username||"").toLowerCase()];
+   if(!u||!u.pass||(await sha256(u.salt+String(body.password||"")))!==u.pass)
+    return send(401,{error:"帳號或密碼錯誤"});
+   applyIncome(u,Date.now());
+   const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
   }
-  if(path==="/api/explore"){
-   const now=Date.now();
-   const wait=EXPLORE_COOLDOWN_MS-(now-(me.lastExploreAt||0));
-   if(me.lastExploreAt&&wait>0)
-    return send(400,{error:"秘境冷卻中，還剩 "+Math.ceil(wait/60000)+" 分鐘"});
-   applyIncome(me,now);ensureGrind(me,now);
-   const applied=applyDelta(me,clampExplore(body.self),false);
-   const drops:any={xuantie:1+Math.floor(Math.random()*2),lingmu:Math.floor(Math.random()*2),
-    neidan:Math.random()<0.3?1:0,xuanjing:Math.random()<0.08?1:0};
-   for(const k in drops)me.materials[k]+=drops[k];
-   me.lastExploreAt=now;bumpQuest(me,"explore",now);
-   const headline=String(body.headline||"秘境探險").slice(0,80);
-   db.feed.unshift({headline,sect:me.sect,policy:"秘境探險",at:now});
-   db.feed=db.feed.slice(0,100);
-   await saveDb(db);return send(200,{me:pubMe(me),applied,drops});
+  if(!me||me.npc)return send(401,{error:"先創立宗門"});
+  if(path==="/api/claim"){
+   const c:any=checkAccount();if(c.error)return send(400,{error:c.error});
+   const old=me.username;delete db.users[old];me.username=c.un;me.guest=false;
+   me.salt=rand(8);me.pass=await sha256(me.salt+body.password);db.users[c.un]=me;
+   for(const k in db.sessions)if(db.sessions[k]===old)db.sessions[k]=c.un;
+   for(const k in db.users){const u=db.users[k];
+    if(u.allies)u.allies=u.allies.map((a:any)=>a===old?c.un:a);
+    if(u.allyRequests)for(const r of u.allyRequests)if(r.fromId===old)r.fromId=c.un;}
+   await saveDb(db);return send(200,{me:pubMe(me)});
   }
-  if(path==="/api/repeal"){
-   const i=+body.index;
-   if(!(i>=0&&i<me.policies.length))return send(400,{error:"找不到這條政策"});
-   const removed=me.policies.splice(i,1)[0];
-   await saveDb(db);return send(200,{me:pubMe(me),removed});
-  }
-  if(path==="/api/ack"){me.pending=[];await saveDb(db);return send(200,{me:pubMe(me)});}
-  if(path==="/api/chat"){
-   const text=String(body.text||"").trim().slice(0,200);
-   if(!text)return send(400,{error:"訊息不能空"});
-   db.chat.push({who:me.leader,sect:me.sect,text,at:Date.now()});bumpQuest(me,"chat",Date.now());
-   db.chat=db.chat.slice(-200);
-   await saveDb(db);return send(200,{ok:true});
-  }
-
-  if(path==="/api/attack"){
-   const now=Date.now();
-   const target=db.users[String(body.targetId||"")];
-   if(!target)return send(400,{error:"找不到這個宗門"});
-   me.allies??=[];target.allies??=[];
-   const gate=attackGate({...me,id:me.username},{...target,id:target.username},now);
-   if(!gate.ok)return send(400,{error:gate.reason});
-   applyIncome(me,now);
-   if(!target.npc)applyIncome(target,now); // NPC 無被動收入
-   const res=resolveAttack(me,target,Math.random());
-   me.lastAttackAt=now;bumpQuest(me,"attack",now); // 先進冷卻：重送請求不能重複搶錢
-   if(res.win){target.lingshi-=res.loot;me.lingshi+=res.loot;}
-   else me.disciples-=res.disciplesLost;
-   me.fame+=res.attFame;target.fame+=res.defFame;
-   const headline=res.win
-    ?`⚔️ ${me.sect} 攻打 ${target.sect} 大勝，搶得靈石 ${res.loot}！`
-    :`⚔️ ${me.sect} 攻打 ${target.sect} 敗退，折損弟子 ${res.disciplesLost}。`;
-   db.feed.unshift({headline,sect:me.sect,policy:"攻打"+target.sect,at:now});
-   db.feed=db.feed.slice(0,100);
-   if(!target.npc){
-    target.pending.push(res.win
-     ?`⚔️ ${me.sect} 掌門 ${me.leader} 攻打你的宗門，搶走靈石 ${res.loot}。你可以攻打回去或頒布政策反制。`
-     :`⚔️ ${me.sect} 掌門 ${me.leader} 攻打你的宗門，被你的弟子擊退了！`);
-    target.pending=target.pending.slice(-20);
+  if(path==="/api/policy"){
+   const now=Date.now();ensureSlots(me);
+   const policy=String(body.policy||"").trim();
+   if(!policy||policy.length>POLICY_MAX)return send(400,{error:"政策要 1–"+POLICY_MAX+" 字"});
+   const kind=body.kind==="decree"?"decree":"main";
+   const slots=policySlots(me);
+   if(kind==="decree"){
+    if(activeDecrees(me,now).length>=MAX_DECREES)
+     return send(400,{error:"臨時詔令已滿 "+MAX_DECREES+" 條，等到期或先廢止一條"});
+    const dwait=DECREE_COOLDOWN_MS-(now-(me.lastDecreeAt||0));
+    if(me.lastDecreeAt&&dwait>0)
+     return send(400,{error:"詔令冷卻中，還剩 "+Math.ceil(dwait/1000)+" 秒"});
+   }else{
+    if(me.policies.length>=slots.total)
+     return send(400,{error:"主政策已滿 "+slots.total+" 條（等級"+slots.levelSlots+"+建築"+slots.buildingSlots+"），先廢止一條"+
+      (slots.nextTitle?"，或聲望再 "+slots.fameToNext+" 升「"+slots.nextTitle+"」+1位":"")+
+      (slots.councilLevel<3?"，或議事堂蓋到3級+1位（目前"+slots.councilLevel+"級）":
+       slots.councilLevel<5?"，或議事堂蓋到5級再+1位（目前"+slots.councilLevel+"級）":"")});
+    const wait=effectiveCooldownMs(me)-(now-(me.lastPolicyAt||0));
+    if(wait>0)return send(400,{error:"政策冷卻中，還剩 "+Math.ceil(wait/1000)+" 秒"});
    }
-   await saveDb(db);
-   return send(200,{me:pubMe(me),battle:{...res,chancePct:Math.round(res.chance*100),
-    targetSect:target.sect,headline}});
-  }
-  if(path==="/api/ally"){
-   const now=Date.now();
-   const target=db.users[String(body.targetId||"")];
-   if(!target)return send(400,{error:"找不到這個宗門"});
+   let target=null;
+   if(body.targetId){
+    target=db.users[String(body.targetId)];
+    if(!target||target===me)return send(400,{error:"找不到這個宗門"});
+   }
+   applyIncome(me,now); // 先結算舊政策/詔令收益（位序倍率不追溯改寫）
+   const rate=kind==="decree"?DECREE_RATE:slotRateForIndex(me.policies.length);
+   const ev=dailyEvent(now),evMatched=eventMatches(policy,ev);
+   const boosted=eventBoostSelfDelta(clampDelta(body.self,"self"),evMatched);
+   // 疊加順序：夾限 → 事件加倍（上限400）→ 位序/詔令倍率（正收益打折、代價不打折）
+   const appliedSelf=applyDelta(me,scaleSelfDelta(boosted.delta,rate),false);
+   let appliedTarget=null;
+   if(target){
+    if(!target.npc)applyIncome(target,now); // NPC 無被動收入
+    const shield=!target.npc&&now-target.createdAt<SHIELD_MS; // NPC 無新手護盾
+    appliedTarget=applyDelta(target,scaleTargetDelta(clampDelta(body.target,"target"),rate),shield);
+    if(!target.npc){ // NPC 不收通知、不會反制
+     target.pending.push(`📜 ${me.sect} 掌門 ${me.leader} 頒布「${policy}」，波及你的宗門`+
+      (shield?"（新手護盾已減半負面效果）":"")+"。你可以頒布政策反制。");
+     target.pending=target.pending.slice(-20);
+    }
+   }
+   const yld=policyYield(boosted.delta,buildingEffects(me).policyYieldPct); // 存未打折收益，結算時依位序/詔令倍率
+   if(kind==="decree"){
+    me.decrees.push({text:policy,at:now,expiresAt:now+DECREE_MS,yield:yld,lastYieldAt:now,yieldAcc:{}});
+    me.lastDecreeAt=now;
