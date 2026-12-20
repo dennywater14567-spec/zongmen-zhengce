@@ -1,3 +1,41 @@
+ loot.materials.lingmu=(rng()<0.7?1:0)+(wave>=4&&rng()<0.4?1:0);
+ if(rng()<0.05+wave*0.04)loot.materials.neidan=1;
+ if(wave>=7&&rng()<0.2)loot.materials.xuanjing=1;
+ if(wave%3===0)loot.power=1;
+ if(rng()<0.15)loot.disciples=1;
+ return loot;
+}
+function mergeLoot(a,b){a.lingshi+=b.lingshi;a.disciples+=b.disciples;a.power+=b.power;
+ for(const k in MATERIALS)a.materials[k]+=b.materials[k];return a;}
+function settleLoot(u,loot,mult){ // mult=1 撤退全額、0.5 戰敗減半；回傳實際入帳
+ const got=emptyLoot();
+ got.lingshi=Math.floor(loot.lingshi*mult);u.lingshi+=got.lingshi;
+ got.disciples=Math.floor(loot.disciples*mult);u.disciples+=got.disciples;
+ got.power=Math.floor(loot.power*mult);u.power+=got.power;
+ for(const k in MATERIALS){got.materials[k]=Math.floor(loot.materials[k]*mult);
+  u.materials[k]+=got.materials[k];}
+ syncTalent(u);return got;
+}
+function startHunt(u,now,rng){
+ ensureGrind(u,now);
+ if(u.battle)return {error:"已經在討伐中，先打完或撤退"};
+ const st=staminaState(u,now);
+ if(st.v<HUNT_COST)return {error:"體力不足：討伐需要 "+HUNT_COST+"，你只有 "+st.v+
+  "（每5分鐘回1點，約 "+Math.ceil(st.nextInSec/60)+" 分鐘後回下一點）"};
+ u.stamina.v-=HUNT_COST;
+ const stats=playerBattleStats(u);
+ u.battle={wave:1,php:stats.maxHp,maxHp:stats.maxHp,atk:stats.atk,guard:false,
+  monster:monsterForWave(1,rng),loot:emptyLoot(),startedAt:now,log:[]};
+ bumpQuest(u,"huntRun",now);
+ return {battle:u.battle,stamina:u.stamina.v};
+}
+function huntMove(u,move,rng,now){
+ ensureGrind(u,now);
+ const b=u.battle;if(!b)return {error:"沒有進行中的討伐"};
+ if(!["sword","puppet","armor"].includes(move))return {error:"出招不對"};
+ const m=b.monster,log=[];
+ let dmg=0,healed=0;
+ if(move==="sword")dmg=Math.round(b.atk*(0.85+rng()*0.75));       // 高傷有波動
  else if(move==="puppet")dmg=Math.round(b.atk*0.92);              // 穩定中傷
  else{healed=Math.min(b.maxHp-b.php,Math.round(b.maxHp*0.07));    // 格擋+小回血
   b.php+=healed;b.guard=true;}
@@ -24,42 +62,3 @@
  return {battle:b,log};
 }
 function retreatHunt(u,now){
- ensureGrind(u,now);
- const b=u.battle;if(!b)return {error:"沒有進行中的討伐"};
- const got=settleLoot(u,b.loot,1);const waves=b.wave-1;
- u.battle=null;
- if(waves>0)bumpQuest(u,"huntRetreat",now);
- return {battle:null,waves,got,message:"撤退成功，累積獎勵全額領取！"};
-}
-// ===== 每日委託 =====
-const QUEST_CORE=[
- {id:"policy1",type:"policy",target:1,text:"頒布 1 條政策",reward:{lingshi:30}},
- {id:"explore1",type:"explore",target:1,text:"秘境探險 1 次",reward:{lingshi:25,xuantie:2}},
- {id:"huntRun2",type:"huntRun",target:2,text:"討伐妖獸 2 場",reward:{lingshi:30,lingmu:3}},
- {id:"huntWave6",type:"huntWave",target:6,text:"討伐擊敗妖獸 6 波",reward:{lingshi:40,neidan:1}},
- {id:"forge1",type:"forge",target:1,text:"鍛造裝備 1 次",reward:{lingshi:35,xuantie:3}},
- {id:"chat1",type:"chat",target:1,text:"在論道台發言 1 次",reward:{lingshi:20}}];
-const QUEST_EXTRA=[
- {id:"attack1",type:"attack",target:1,text:"攻打其他宗門 1 次",reward:{lingshi:45}},
- {id:"build1",type:"build",target:1,text:"建造或升級建築 1 次",reward:{lingshi:35,lingmu:3}},
- {id:"recruit1",type:"recruit",target:1,text:"招募弟子 1 次",reward:{lingshi:30}},
- {id:"policy2",type:"policy",target:2,text:"頒布 2 條政策",reward:{lingshi:50}},
- {id:"huntWave12",type:"huntWave",target:12,text:"討伐擊敗妖獸 12 波",reward:{lingshi:60,xuanjing:1}},
- {id:"forge2",type:"forge",target:2,text:"鍛造裝備 2 次",reward:{lingshi:55,neidan:1}},
- {id:"huntRetreat2",type:"huntRetreat",target:2,text:"討伐獲勝後撤退領獎 2 次",reward:{stamina:30}},
- {id:"ally1",type:"ally",target:1,text:"結盟或回覆結盟申請 1 次",reward:{lingshi:40}}];
-const QUEST_CHEST={lingshi:150,xuantie:6,lingmu:6,neidan:2,stamina:50};
-function dailyQuests(dateStr){ // 核心6 + 依日期輪替4 = 10 個，一天做得完
- const parts=String(dateStr).split("-").map(Number);
- const days=Math.floor(Date.UTC(parts[0],parts[1]-1,parts[2])/86400000);
- const extra=[];for(let i=0;i<4;i++)extra.push(QUEST_EXTRA[((days+i)%QUEST_EXTRA.length+QUEST_EXTRA.length)%QUEST_EXTRA.length]);
- return [...QUEST_CORE,...extra];
-}
-function bumpQuest(u,type,now){
- ensureGrind(u,now);
- u.quests.progress[type]=(u.quests.progress[type]||0)+1;
-}
-function questList(u,now){
- ensureGrind(u,now);
- return dailyQuests(u.quests.date).map(q=>({...q,
-  progress:Math.min(q.target,u.quests.progress[q.type]||0),

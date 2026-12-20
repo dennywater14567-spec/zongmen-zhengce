@@ -1,3 +1,45 @@
+  db.feed.unshift({headline:`🌟 ${u.sect} 創立，掌門 ${u.leader}（${u.faction}）踏入修仙界！`,
+   sect:u.sect,policy:"創立宗門",at:now});
+  db.feed=db.feed.slice(0,100);
+  return u;
+ }
+ function checkSectName(){
+  if(isNPCSectName(body.sect))return "「"+String(body.sect).trim()+"」是 NPC 宗門的名字，不能冒充，請換一個宗門名";
+  return null;
+ }
+ function checkAccount(){
+  const un=String(body.username||"").toLowerCase();
+  if(!/^[a-z0-9_]{3,20}$/.test(un))return {error:"帳號要 3–20 個英文小寫/數字/底線"};
+  if(String(body.password||"").length<6)return {error:"密碼至少 6 碼"};
+  if(db.users[un])return {error:"帳號已被使用"};
+  return {un};
+ }
+ try{
+  if(path==="/api/state"){
+   const gained=me&&!me.npc?applyIncome(me,Date.now()):0;
+   if(me&&!me.npc){ensureGrind(me,Date.now());ensureSlots(me);}
+   if(seeded||cleaned||(me&&!me.npc))await saveDb(db);
+   const all=Object.values(db.users);
+   return send(200,{me:me&&!me.npc?pubMe(me):null,
+    sects:all.map((u:any)=>pub(u)),
+    realPlayers:all.filter((u:any)=>!u.npc).length,
+    npcSects:all.filter((u:any)=>u.npc).length,
+    feed:db.feed.slice(0,50),chat:db.chat.slice(-60),event:dailyEvent(Date.now())});
+  }
+  if(path==="/api/guest"){
+   if(!body.leader||!body.sect)return send(400,{error:"先填掌門名和宗門名"});
+   const nameErr=checkSectName();if(nameErr)return send(400,{error:nameErr});
+   const u=makeUser("guest_"+rand(4),body.leader,body.sect,body.faction,true);
+   const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
+  }
+  if(path==="/api/register"){
+   if(!body.leader||!body.sect)return send(400,{error:"先填掌門名和宗門名"});
+   const nameErr=checkSectName();if(nameErr)return send(400,{error:nameErr});
+   const c:any=checkAccount();if(c.error)return send(400,{error:c.error});
+   const u=makeUser(c.un,body.leader,body.sect,body.faction,false);
+   u.salt=rand(8);u.pass=await sha256(u.salt+body.password);
+   const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
+  }
   if(path==="/api/login"){
    const u=db.users[String(body.username||"").toLowerCase()];
    if(!u||!u.pass||(await sha256(u.salt+String(body.password||"")))!==u.pass)
@@ -20,46 +62,3 @@
    const now=Date.now();ensureSlots(me);
    const policy=String(body.policy||"").trim();
    if(!policy||policy.length>POLICY_MAX)return send(400,{error:"政策要 1–"+POLICY_MAX+" 字"});
-   const kind=body.kind==="decree"?"decree":"main";
-   const slots=policySlots(me);
-   if(kind==="decree"){
-    if(activeDecrees(me,now).length>=MAX_DECREES)
-     return send(400,{error:"臨時詔令已滿 "+MAX_DECREES+" 條，等到期或先廢止一條"});
-    const dwait=DECREE_COOLDOWN_MS-(now-(me.lastDecreeAt||0));
-    if(me.lastDecreeAt&&dwait>0)
-     return send(400,{error:"詔令冷卻中，還剩 "+Math.ceil(dwait/1000)+" 秒"});
-   }else{
-    if(me.policies.length>=slots.total)
-     return send(400,{error:"主政策已滿 "+slots.total+" 條（等級"+slots.levelSlots+"+建築"+slots.buildingSlots+"），先廢止一條"+
-      (slots.nextTitle?"，或聲望再 "+slots.fameToNext+" 升「"+slots.nextTitle+"」+1位":"")+
-      (slots.councilLevel<3?"，或議事堂蓋到3級+1位（目前"+slots.councilLevel+"級）":
-       slots.councilLevel<5?"，或議事堂蓋到5級再+1位（目前"+slots.councilLevel+"級）":"")});
-    const wait=effectiveCooldownMs(me)-(now-(me.lastPolicyAt||0));
-    if(wait>0)return send(400,{error:"政策冷卻中，還剩 "+Math.ceil(wait/1000)+" 秒"});
-   }
-   let target=null;
-   if(body.targetId){
-    target=db.users[String(body.targetId)];
-    if(!target||target===me)return send(400,{error:"找不到這個宗門"});
-   }
-   applyIncome(me,now); // 先結算舊政策/詔令收益（位序倍率不追溯改寫）
-   const rate=kind==="decree"?DECREE_RATE:slotRateForIndex(me.policies.length);
-   const ev=dailyEvent(now),evMatched=eventMatches(policy,ev);
-   const boosted=eventBoostSelfDelta(clampDelta(body.self,"self"),evMatched);
-   // 疊加順序：夾限 → 事件加倍（上限400）→ 位序/詔令倍率（正收益打折、代價不打折）
-   const appliedSelf=applyDelta(me,scaleSelfDelta(boosted.delta,rate),false);
-   let appliedTarget=null;
-   if(target){
-    if(!target.npc)applyIncome(target,now); // NPC 無被動收入
-    const shield=!target.npc&&now-target.createdAt<SHIELD_MS; // NPC 無新手護盾
-    appliedTarget=applyDelta(target,scaleTargetDelta(clampDelta(body.target,"target"),rate),shield);
-    if(!target.npc){ // NPC 不收通知、不會反制
-     target.pending.push(`📜 ${me.sect} 掌門 ${me.leader} 頒布「${policy}」，波及你的宗門`+
-      (shield?"（新手護盾已減半負面效果）":"")+"。你可以頒布政策反制。");
-     target.pending=target.pending.slice(-20);
-    }
-   }
-   const yld=policyYield(boosted.delta,buildingEffects(me).policyYieldPct); // 存未打折收益，結算時依位序/詔令倍率
-   if(kind==="decree"){
-    me.decrees.push({text:policy,at:now,expiresAt:now+DECREE_MS,yield:yld,lastYieldAt:now,yieldAcc:{}});
-    me.lastDecreeAt=now;

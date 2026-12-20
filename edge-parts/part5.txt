@@ -1,3 +1,39 @@
+ if(matched&&out.lingshi>0){
+  const nv=Math.min(CAPS.self.lingshi[1],out.lingshi*2);
+  doubled=nv>out.lingshi;out.lingshi=nv;
+ }
+ return {delta:out,doubled};
+}
+const ATTACK_COOLDOWN_MS=14400000,ALLY_NPC_FAME=100;
+function attackChance(attPower:any,defPower:any){ // 戰力326打550約三成、打100約八成七
+ const a=Math.max(10,+attPower||10),d=Math.max(10,+defPower||10);
+ const p=Math.pow(a,1.62)/(Math.pow(a,1.62)+Math.pow(d,1.62));
+ return Math.max(0.05,Math.min(0.95,p));
+}
+function resolveAttack(att:any,def:any,roll:any){
+ const chance=attackChance(att.power,def.power),win=roll<chance;
+ const loot=win?Math.min(500,Math.floor(Math.max(0,def.lingshi)*0.10)):0;
+ let disciplesLost=0;
+ if(!win){
+  disciplesLost=Math.max(2,Math.min(20,Math.round((att.disciples||0)*0.05)));
+  disciplesLost=Math.min(disciplesLost,Math.max(0,(att.disciples||0)-5)); // 不打到歸零
+ }
+ return {win,chance,loot,disciplesLost,attFame:win?5:-3,defFame:win?-5:3};
+}
+function attackGate(me:any,target:any,now:any){
+ if(!target)return {ok:false,reason:"找不到這個宗門"};
+ const myId=me.id||me.username,tgId=target.id||target.username;
+ if(target===me||(myId&&tgId&&myId===tgId))return {ok:false,reason:"不能攻打自己的宗門"};
+ if((me.allies||[]).includes(tgId))return {ok:false,reason:"盟友不能攻打"};
+ if(!target.npc&&target.createdAt&&now-target.createdAt<SHIELD_MS)
+  return {ok:false,reason:"新手護盾中（創立24小時內不能被打）"};
+ const wait=ATTACK_COOLDOWN_MS-(now-(me.lastAttackAt||0));
+ if(me.lastAttackAt&&wait>0)
+  return {ok:false,reason:"攻打冷卻中，還剩 "+Math.ceil(wait/60000)+" 分鐘",waitSec:Math.ceil(wait/1000)};
+ return {ok:true,reason:""};
+}
+function allyGate(me:any,target:any){
+ if(!target)return {ok:false,reason:"找不到這個宗門"};
  const myId=me.id||me.username,tgId=target.id||target.username;
  if(target===me||(myId&&tgId&&myId===tgId))return {ok:false,reason:"不能跟自己結盟"};
  if((me.allies||[]).includes(tgId))return {ok:false,reason:"已經是盟友了"};
@@ -26,40 +62,3 @@ function equipPowerBonus(u){
 function forgeCost(item,level){ // level -> level+1 的費用；前期便宜、後期變貴
  if(level>=EQUIP_MAX_LEVEL)return null;
  const cost={lingshi:Math.round(100*Math.pow(1.6,level)),
-  xuantie:3+2*level,lingmu:2+level,neidan:level>=3?level-2:0,xuanjing:level>=7?level-6:0};
- return cost;
-}
-function talentFromDisciples(n){ // 既有弟子換算資質：凡品70% / 良才25% / 天才5%，總數不變
- const tian=Math.round(n*0.05),liang=Math.round(n*0.25);
- return {fan:Math.max(0,n-liang-tian),liang,tian};
-}
-function syncTalent(u){ // 弟子總數變動時同步資質分布（增減先動凡品，不讓弟子消失）
- if(!u.talent)u.talent=talentFromDisciples(u.disciples||0);
- const total=u.talent.fan+u.talent.liang+u.talent.tian,diff=(u.disciples||0)-total;
- if(diff>0){const add=talentFromDisciples(diff);
-  u.talent.fan+=add.fan;u.talent.liang+=add.liang;u.talent.tian+=add.tian;}
- else if(diff<0){let cut=-diff;
-  for(const k of ["fan","liang","tian"]){const c=Math.min(u.talent[k],cut);u.talent[k]-=c;cut-=c;if(!cut)break;}}
- return u.talent;
-}
-function ensureGrind(u,now){ // 舊宗門補預設值（冪等，不動既有數值）
- if(!u.stamina)u.stamina={v:STAMINA_MAX,at:now};
- if(!u.materials)u.materials={xuantie:0,lingmu:0,neidan:0,xuanjing:0};
- for(const k in MATERIALS)if(u.materials[k]==null)u.materials[k]=0;
- if(!u.equip)u.equip={sword:0,armor:0,arm:0};
- for(const k in EQUIP_ITEMS)if(u.equip[k]==null)u.equip[k]=0;
- syncTalent(u);
- if(u.battle===undefined)u.battle=null;
- if(!u.quests||now-(u.quests.checkedAt||0)>=60000){ // 日期檢查每分鐘最多一次
-  const today=taipeiDateStr(now);
-  if(!u.quests||u.quests.date!==today) // 跨日換新委託，未領獎勵失效（畫面明說）
-   u.quests={date:today,progress:{},claimed:[],chestClaimed:false};
-  u.quests.checkedAt=now;
- }
- return u;
-}
-function staminaState(u,now){ // 依時間回復（離線也回），回傳目前體力與回復時間
- ensureGrind(u,now);
- const s=u.stamina;
- if(s.v<STAMINA_MAX){
-  const gained=Math.floor((now-s.at)/STAMINA_REGEN_MS);

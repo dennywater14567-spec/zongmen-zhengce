@@ -1,3 +1,46 @@
+   const kind=body.kind==="decree"?"decree":"main";
+   const slots=policySlots(me);
+   if(kind==="decree"){
+    if(activeDecrees(me,now).length>=MAX_DECREES)
+     return send(400,{error:"臨時詔令已滿 "+MAX_DECREES+" 條，等到期或先廢止一條"});
+    const dwait=DECREE_COOLDOWN_MS-(now-(me.lastDecreeAt||0));
+    if(me.lastDecreeAt&&dwait>0)
+     return send(400,{error:"詔令冷卻中，還剩 "+Math.ceil(dwait/1000)+" 秒"});
+   }else{
+    if(me.policies.length>=slots.total)
+     return send(400,{error:"主政策已滿 "+slots.total+" 條（等級"+slots.levelSlots+"+建築"+slots.buildingSlots+"），先廢止一條"+
+      (slots.nextTitle?"，或聲望再 "+slots.fameToNext+" 升「"+slots.nextTitle+"」+1位":"")+
+      (slots.councilLevel<3?"，或議事堂蓋到3級+1位（目前"+slots.councilLevel+"級）":
+       slots.councilLevel<5?"，或議事堂蓋到5級再+1位（目前"+slots.councilLevel+"級）":"")});
+    const wait=effectiveCooldownMs(me)-(now-(me.lastPolicyAt||0));
+    if(wait>0)return send(400,{error:"政策冷卻中，還剩 "+Math.ceil(wait/1000)+" 秒"});
+   }
+   let target=null;
+   if(body.targetId){
+    target=db.users[String(body.targetId)];
+    if(!target||target===me)return send(400,{error:"找不到這個宗門"});
+   }
+   applyIncome(me,now); // 先結算舊政策/詔令收益（位序倍率不追溯改寫）
+   const rate=kind==="decree"?DECREE_RATE:slotRateForIndex(me.policies.length);
+   const ev=dailyEvent(now),evMatched=eventMatches(policy,ev);
+   const boosted=eventBoostSelfDelta(clampDelta(body.self,"self"),evMatched);
+   // 疊加順序：夾限 → 事件加倍（上限400）→ 位序/詔令倍率（正收益打折、代價不打折）
+   const appliedSelf=applyDelta(me,scaleSelfDelta(boosted.delta,rate),false);
+   let appliedTarget=null;
+   if(target){
+    if(!target.npc)applyIncome(target,now); // NPC 無被動收入
+    const shield=!target.npc&&now-target.createdAt<SHIELD_MS; // NPC 無新手護盾
+    appliedTarget=applyDelta(target,scaleTargetDelta(clampDelta(body.target,"target"),rate),shield);
+    if(!target.npc){ // NPC 不收通知、不會反制
+     target.pending.push(`📜 ${me.sect} 掌門 ${me.leader} 頒布「${policy}」，波及你的宗門`+
+      (shield?"（新手護盾已減半負面效果）":"")+"。你可以頒布政策反制。");
+     target.pending=target.pending.slice(-20);
+    }
+   }
+   const yld=policyYield(boosted.delta,buildingEffects(me).policyYieldPct); // 存未打折收益，結算時依位序/詔令倍率
+   if(kind==="decree"){
+    me.decrees.push({text:policy,at:now,expiresAt:now+DECREE_MS,yield:yld,lastYieldAt:now,yieldAcc:{}});
+    me.lastDecreeAt=now;
    }else{
     me.policies.push({text:policy,at:now,yield:yld,lastYieldAt:now,yieldAcc:{}});me.lastPolicyAt=now;
    }
@@ -19,47 +62,3 @@
    if(body.regen){
     if(!aiCount)return send(400,{error:"還沒有建築圖紙，先免費生成一次"});
     if(me.lingshi<BUILDING_REGEN_COST)
-     return send(400,{error:"靈石不足：重新生成需要 "+BUILDING_REGEN_COST+"，你只有 "+me.lingshi});
-    me.lingshi-=BUILDING_REGEN_COST;
-    me.buildings=[...(me.buildings||[]).filter((b:any)=>b.level>0),...list];
-   }else{
-    if(aiCount)return send(400,{error:"建築圖紙已生成，要換一批請用重新生成"});
-    me.buildings=[...(me.buildings||[]).filter((b:any)=>b.kind==="policySlots"),...list];
-   }
-   ensureSlots(me);
-   await saveDb(db);return send(200,{me:pubMe(me)});
-  }
-  if(path==="/api/build"){
-   const now=Date.now();applyIncome(me,now);ensureSlots(me); // 先結算再扣錢，加成不追溯
-   const b=(me.buildings||[])[+body.index];
-   if(!b)return send(400,{error:"找不到這棟建築"});
-   if(b.level>=BUILDING_MAX_LEVEL)return send(400,{error:"「"+b.name+"」已滿級"});
-   const cost=buildCost(b);
-   if(me.lingshi<cost)return send(400,{error:"靈石不足：需要 "+cost+"，你只有 "+me.lingshi});
-   me.lingshi-=cost;b.level+=1;b.lastYieldAt=now;bumpQuest(me,"build",now);
-   await saveDb(db);return send(200,{me:pubMe(me),building:b,cost});
-  }
-  if(path==="/api/explore"){
-   const now=Date.now();
-   const wait=EXPLORE_COOLDOWN_MS-(now-(me.lastExploreAt||0));
-   if(me.lastExploreAt&&wait>0)
-    return send(400,{error:"秘境冷卻中，還剩 "+Math.ceil(wait/60000)+" 分鐘"});
-   applyIncome(me,now);ensureGrind(me,now);
-   const applied=applyDelta(me,clampExplore(body.self),false);
-   const drops:any={xuantie:1+Math.floor(Math.random()*2),lingmu:Math.floor(Math.random()*2),
-    neidan:Math.random()<0.3?1:0,xuanjing:Math.random()<0.08?1:0};
-   for(const k in drops)me.materials[k]+=drops[k];
-   me.lastExploreAt=now;bumpQuest(me,"explore",now);
-   const headline=String(body.headline||"秘境探險").slice(0,80);
-   db.feed.unshift({headline,sect:me.sect,policy:"秘境探險",at:now});
-   db.feed=db.feed.slice(0,100);
-   await saveDb(db);return send(200,{me:pubMe(me),applied,drops});
-  }
-  if(path==="/api/repeal"){
-   const now=Date.now();ensureSlots(me);applyIncome(me,now); // 先結算到現在，位序倍率不追溯
-   const key=body.kind==="decree"?"decrees":"policies";
-   const i=+body.index;
-   if(!(i>=0&&i<me[key].length))return send(400,{error:"找不到這條"+(key==="decrees"?"詔令":"政策")});
-   const removed=me[key].splice(i,1)[0];
-   await saveDb(db);return send(200,{me:pubMe(me),removed});
-  }

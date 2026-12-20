@@ -1,3 +1,38 @@
+const EXPLORE_COOLDOWN_MS=3600000;
+const EXPLORE_CAPS:any={lingshi:[-100,300],disciples:[-5,15],power:[-10,30],fame:[-10,20]};
+function clampExplore(d:any){
+ const out:any={};
+ for(const k of KEYS){const v=Math.round(+(d&&d[k])||0);
+  out[k]=Math.max(EXPLORE_CAPS[k][0],Math.min(EXPLORE_CAPS[k][1],v));}
+ return out;
+}
+
+/*FEATURES-START*/
+// ===== 攻打與外交 / 每日世界事件 / 宗門等級稱號（前後端同一組數字）=====
+const LEVELS=[{fame:0,title:"無名小宗",bonusPct:0},{fame:200,title:"地方名門",bonusPct:10},
+ {fame:500,title:"一方霸主",bonusPct:20},{fame:1000,title:"修仙界巨擘",bonusPct:30},
+ {fame:2000,title:"仙朝",bonusPct:40}];
+function sectLevel(fame:any){
+ const f=+fame||0;let idx=0;
+ LEVELS.forEach((l,i)=>{if(f>=l.fame)idx=i;});
+ const cur=LEVELS[idx],next=LEVELS[idx+1]||null;
+ return {index:idx,title:cur.title,bonusPct:cur.bonusPct,
+  nextTitle:next?next.title:null,nextFame:next?next.fame:null,
+  fameToNext:next?next.fame-f:0};
+}
+function policyLingshiRate(sect:any,now?:any){ // 政策靈石收益/小時：位序倍率（詔令五成）x 等級加成，與結算一致
+ const mult=1+sectLevel(sect.fame).bonusPct/100;
+ const main=(sect.policies||[]).reduce((a:number,p:any,i:number)=>a+((p.yield&&p.yield.lingshi)||36)*slotRateForIndex(i)*mult,0);
+ const decree=activeDecrees(sect,now||Date.now()).reduce((a:number,p:any)=>a+((p.yield&&p.yield.lingshi)||0)*DECREE_RATE*mult,0);
+ return main+decree;
+}
+function hourlyLingshi(sect:any,now?:any){ // 畫面顯示的總收益/小時（被動+建築+政策含等級加成）
+ return Math.round(60+buildingEffects(sect).passiveBonus+buildingEffects(sect).lingshiYield
+  +policyLingshiRate(sect,now));
+}
+const WORLD_EVENTS=[
+ {name:"靈石礦脈出世",icon:"⛏️",desc:"深山靈石礦脈出世，各宗搶著開採",
+  hint:"政策提到礦脈、開採、靈石、靈脈",keywords:["礦","開採","靈石","靈脈","挖"]},
  {name:"妖獸潮",icon:"🐗",desc:"妖獸潮衝擊山門，守山獵妖的宗門大出風頭",
   hint:"政策提到妖獸、獵妖、守山、討伐",keywords:["妖獸","獸潮","獵妖","守山","護山","討伐","防禦","妖"]},
  {name:"正魔大戰",icon:"⚔️",desc:"正魔兩道開戰，站隊結盟的宗門聲勢大漲",
@@ -27,39 +62,3 @@ function eventMatches(policy:any,ev:any){
 }
 function eventBoostSelfDelta(delta:any,matched:any){ // 命中事件：靈石收益加倍，仍受既有上限 400 夾限
  const out:any={...delta};let doubled=false;
- if(matched&&out.lingshi>0){
-  const nv=Math.min(CAPS.self.lingshi[1],out.lingshi*2);
-  doubled=nv>out.lingshi;out.lingshi=nv;
- }
- return {delta:out,doubled};
-}
-const ATTACK_COOLDOWN_MS=14400000,ALLY_NPC_FAME=100;
-function attackChance(attPower:any,defPower:any){ // 戰力326打550約三成、打100約八成七
- const a=Math.max(10,+attPower||10),d=Math.max(10,+defPower||10);
- const p=Math.pow(a,1.62)/(Math.pow(a,1.62)+Math.pow(d,1.62));
- return Math.max(0.05,Math.min(0.95,p));
-}
-function resolveAttack(att:any,def:any,roll:any){
- const chance=attackChance(att.power,def.power),win=roll<chance;
- const loot=win?Math.min(500,Math.floor(Math.max(0,def.lingshi)*0.10)):0;
- let disciplesLost=0;
- if(!win){
-  disciplesLost=Math.max(2,Math.min(20,Math.round((att.disciples||0)*0.05)));
-  disciplesLost=Math.min(disciplesLost,Math.max(0,(att.disciples||0)-5)); // 不打到歸零
- }
- return {win,chance,loot,disciplesLost,attFame:win?5:-3,defFame:win?-5:3};
-}
-function attackGate(me:any,target:any,now:any){
- if(!target)return {ok:false,reason:"找不到這個宗門"};
- const myId=me.id||me.username,tgId=target.id||target.username;
- if(target===me||(myId&&tgId&&myId===tgId))return {ok:false,reason:"不能攻打自己的宗門"};
- if((me.allies||[]).includes(tgId))return {ok:false,reason:"盟友不能攻打"};
- if(!target.npc&&target.createdAt&&now-target.createdAt<SHIELD_MS)
-  return {ok:false,reason:"新手護盾中（創立24小時內不能被打）"};
- const wait=ATTACK_COOLDOWN_MS-(now-(me.lastAttackAt||0));
- if(me.lastAttackAt&&wait>0)
-  return {ok:false,reason:"攻打冷卻中，還剩 "+Math.ceil(wait/60000)+" 分鐘",waitSec:Math.ceil(wait/1000)};
- return {ok:true,reason:""};
-}
-function allyGate(me:any,target:any){
- if(!target)return {ok:false,reason:"找不到這個宗門"};

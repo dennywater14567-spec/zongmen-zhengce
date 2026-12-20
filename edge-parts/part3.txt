@@ -1,3 +1,37 @@
+  p.lastYieldAt=until;
+ };
+ (u.policies||[]).forEach((p,i)=>settle(p,slotRateForIndex(i),null)); // 主政策依位序倍率
+ for(const d of u.decrees||[])settle(d,DECREE_RATE,d.expiresAt||now); // 詔令五成、到期止算
+ if(u.decrees)u.decrees=u.decrees.filter(d=>!d.expiresAt||d.expiresAt>now); // 到期自動移除
+ return total;
+}
+
+// ===== 宗門建設（建築 AI 生成，功能種類/數值後端權威夾限）=====
+const BUILDING_KINDS:any={
+ lingshiYield:{min:10,max:60},passiveBonus:{min:10,max:50},
+ disciplesYield:{min:1,max:3},powerYield:{min:1,max:4},fameYield:{min:1,max:3},
+ policyYieldPct:{min:5,max:25},cooldownCut:{min:2,max:6}};
+const BUILDING_MAX_LEVEL=5,BUILDING_REGEN_COST=500;
+function clampBuilding(b:any){
+ if(!b||!BUILDING_KINDS[b.kind])return null;
+ const k=BUILDING_KINDS[b.kind];
+ const name=String(b.name||"").trim().slice(0,12),desc=String(b.desc||"").trim().slice(0,60);
+ if(name.length<2||!desc||/[A-Za-z]{3,}/.test(name+desc))return null;
+ return {name,desc,kind:b.kind,
+  value:Math.max(k.min,Math.min(k.max,Math.round(+b.value||k.min))),
+  cost:Math.max(300,Math.min(2000,Math.round(+b.cost||800))),
+  level:0,lastYieldAt:0,yieldAcc:{}};
+}
+function validateBuildings(list:any){
+ if(!Array.isArray(list)||list.length!==10)return null;
+ const out:any[]=[],kindCount:any={};
+ for(const b of list){
+  const c=clampBuilding(b);if(!c)return null;
+  kindCount[c.kind]=(kindCount[c.kind]||0)+1;
+  if(kindCount[c.kind]>2)return null;
+  out.push(c);
+ }
+ return out;
 }
 function buildingEffects(u:any){
  const e:any={lingshiYield:0,passiveBonus:0,disciplesYield:0,powerYield:0,fameYield:0,policyYieldPct:0,cooldownCut:0};
@@ -28,38 +62,3 @@ function applyBuildingYield(u:any,now:number){
  return total;
 }
 // ===== 秘境探險 =====
-const EXPLORE_COOLDOWN_MS=3600000;
-const EXPLORE_CAPS:any={lingshi:[-100,300],disciples:[-5,15],power:[-10,30],fame:[-10,20]};
-function clampExplore(d:any){
- const out:any={};
- for(const k of KEYS){const v=Math.round(+(d&&d[k])||0);
-  out[k]=Math.max(EXPLORE_CAPS[k][0],Math.min(EXPLORE_CAPS[k][1],v));}
- return out;
-}
-
-/*FEATURES-START*/
-// ===== 攻打與外交 / 每日世界事件 / 宗門等級稱號（前後端同一組數字）=====
-const LEVELS=[{fame:0,title:"無名小宗",bonusPct:0},{fame:200,title:"地方名門",bonusPct:10},
- {fame:500,title:"一方霸主",bonusPct:20},{fame:1000,title:"修仙界巨擘",bonusPct:30},
- {fame:2000,title:"仙朝",bonusPct:40}];
-function sectLevel(fame:any){
- const f=+fame||0;let idx=0;
- LEVELS.forEach((l,i)=>{if(f>=l.fame)idx=i;});
- const cur=LEVELS[idx],next=LEVELS[idx+1]||null;
- return {index:idx,title:cur.title,bonusPct:cur.bonusPct,
-  nextTitle:next?next.title:null,nextFame:next?next.fame:null,
-  fameToNext:next?next.fame-f:0};
-}
-function policyLingshiRate(sect:any,now?:any){ // 政策靈石收益/小時：位序倍率（詔令五成）x 等級加成，與結算一致
- const mult=1+sectLevel(sect.fame).bonusPct/100;
- const main=(sect.policies||[]).reduce((a:number,p:any,i:number)=>a+((p.yield&&p.yield.lingshi)||36)*slotRateForIndex(i)*mult,0);
- const decree=activeDecrees(sect,now||Date.now()).reduce((a:number,p:any)=>a+((p.yield&&p.yield.lingshi)||0)*DECREE_RATE*mult,0);
- return main+decree;
-}
-function hourlyLingshi(sect:any,now?:any){ // 畫面顯示的總收益/小時（被動+建築+政策含等級加成）
- return Math.round(60+buildingEffects(sect).passiveBonus+buildingEffects(sect).lingshiYield
-  +policyLingshiRate(sect,now));
-}
-const WORLD_EVENTS=[
- {name:"靈石礦脈出世",icon:"⛏️",desc:"深山靈石礦脈出世，各宗搶著開採",
-  hint:"政策提到礦脈、開採、靈石、靈脈",keywords:["礦","開採","靈石","靈脈","挖"]},

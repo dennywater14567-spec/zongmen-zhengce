@@ -41,25 +41,24 @@ function seedNPCs(db:any){ // 冪等：已存在就保留現有數值，絕不�
  return changed;
 }
 /*NPC-SEED-END*/
-function clampDelta(d:any,kind:string){
- const out:any={};
- for(const k of KEYS){const v=Math.round(+(d&&d[k])||0);
-  out[k]=Math.max(CAPS[kind][k][0],Math.min(CAPS[kind][k][1],v));}
- return out;
-}
-function applyDelta(u:any,delta:any,shield:boolean){
- const applied:any={};
- for(const k of KEYS){
-  let v=delta[k]||0;
-  if(shield&&v<0)v=Math.trunc(v/2); // 新手護盾：負面效果減半
-  const nv=Math.max(FLOORS[k],(u[k]||0)+v);
-  applied[k]=nv-(u[k]||0);u[k]=nv;
- }
- return applied;
-}
-function applyIncome(u:any,now:number){
- let total=0;const rate=60+buildingEffects(u).passiveBonus;
- if(!u.lastIncomeAt)u.lastIncomeAt=now;
- else{
-  const elapsed=now-u.lastIncomeAt;
-  if(elapsed>=259200000){u.lingshi+=rate*72;u.lastIncomeAt=now;total+=rate*72;}
+/*CLEANUP-START*/
+// 一次性清理（2026-12-20 杜曜安核准）：空殼天工門＋全部嘉豪測試/驗證宗門。
+// 只刪清單上 exact id 且宗門名/掌門同時符合者，避免 id 重用誤刪真人；
+// 不是公開刪除端點，隨每次請求冪等執行，清單 id 不存在就跳過。
+// 日後實測新增的測試宗門用完後，把 [id,宗門名,掌門] 加進此清單再部署即可清掉。
+const CLEANUP_SECTS=[
+ ["guest_597b78bf","天工門","夜袍客"],
+ ["jiahao_grind","嘉豪肝度驗證二號","嘉豪"],
+ ["guest_2d741cee","嘉豪測試宗門","嘉豪"],
+ ["guest_4efe79ce","嘉豪冷卻測試宗","嘉豪"],
+ ["guest_5ded37b4","嘉豪建設測試二號","嘉豪"],
+ ["guest_748e84a6","嘉豪肝度驗證","嘉豪"],
+ ["guest_8f26106a","嘉豪冷卻測試二號","嘉豪"],
+ ["guest_a414295f","嘉豪三功能驗證","嘉豪"],
+ ["jiahao_slot_test","嘉豪政策位驗證","嘉豪"],
+ ["jiahao_slot_test2","嘉豪政策位驗證二號","嘉豪"]];
+function cleanupTestSects(db){
+ const removed=new Set(),removedNames=new Set();
+ for(const a of CLEANUP_SECTS){const u=db.users[a[0]];
+  if(!u||u.npc||u.sect!==a[1]||u.leader!==a[2])continue;
+  delete db.users[a[0]];removed.add(a[0]);

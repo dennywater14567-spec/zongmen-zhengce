@@ -1,3 +1,43 @@
+  list.filter(q=>q.claimed).length+"/10）"};
+ if(u.quests.chestClaimed)return {error:"今日寶箱已開過"};
+ u.quests.chestClaimed=true;
+ return {got:grantReward(u,QUEST_CHEST,now)};
+}
+// ===== 鍛造與招募 =====
+function forgeEquip(u,item,rng,now){
+ ensureGrind(u,now);
+ if(!EQUIP_ITEMS[item])return {error:"找不到這件裝備"};
+ const level=u.equip[item];
+ if(level>=EQUIP_MAX_LEVEL)return {error:EQUIP_ITEMS[item].name+"已滿級"};
+ const cost=forgeCost(item,level);
+ if(u.lingshi<cost.lingshi)return {error:"靈石不足：需要 "+cost.lingshi+"，你只有 "+u.lingshi};
+ for(const k in MATERIALS)if(cost[k]>0&&u.materials[k]<cost[k])
+  return {error:MATERIALS[k].name+"不足：需要 "+cost[k]+"，你只有 "+u.materials[k]+"（討伐妖獸會掉）"};
+ u.lingshi-=cost.lingshi;
+ for(const k in MATERIALS)u.materials[k]-=cost[k]||0;
+ const crit=rng()<0.10&&level+2<=EQUIP_MAX_LEVEL; // 10% 大成功多升一級，永不失敗爆裝
+ const newLevel=level+(crit?2:1);
+ const powerGain=equipBonusAt(newLevel)-equipBonusAt(level);
+ u.equip[item]=newLevel;u.power+=powerGain;
+ bumpQuest(u,"forge",now);
+ return {item,level:newLevel,crit,powerGain,cost};
+}
+const RECRUIT_COST=150,RECRUIT_COUNT=5;
+function recruitDisciples(u,rng,now){
+ ensureGrind(u,now);
+ if(u.lingshi<RECRUIT_COST)return {error:"靈石不足：招募需要 "+RECRUIT_COST+"，你只有 "+u.lingshi};
+ u.lingshi-=RECRUIT_COST;
+ const got={fan:0,liang:0,tian:0};
+ for(let i=0;i<RECRUIT_COUNT;i++){
+  const r=rng();
+  if(r<0.05)got.tian++;else if(r<0.30)got.liang++;else got.fan++;
+ }
+ u.disciples+=RECRUIT_COUNT;
+ u.talent.fan+=got.fan;u.talent.liang+=got.liang;u.talent.tian+=got.tian;
+ const powerGain=got.liang*1+got.tian*4; // 良才+1戰力、天才+4戰力
+ u.power+=powerGain;
+ bumpQuest(u,"recruit",now);
+ return {got,powerGain,cost:RECRUIT_COST};
 }
 function rewardText(r){
  const parts=[];
@@ -22,44 +62,3 @@ function councilSlots(sect){const b=councilBuilding(sect);const lv=b?(b.level||0
  return lv>=5?2:lv>=3?1:0;}
 function policySlots(sect){
  const lv=sectLevel(sect.fame),levelSlots=BASE_POLICY_SLOTS+lv.index;
- const buildingSlots=councilSlots(sect),cb=councilBuilding(sect);
- return {levelSlots,buildingSlots,total:levelSlots+buildingSlots,decreeMax:MAX_DECREES,
-  councilLevel:cb?(cb.level||0):0,title:lv.title,nextTitle:lv.nextTitle,fameToNext:lv.fameToNext};
-}
-function ensureSlots(u){ // 舊宗門補詔令欄位與議事堂（冪等，不動既有建築與政策）
- if(!Array.isArray(u.decrees))u.decrees=[];
- if(u.lastDecreeAt==null)u.lastDecreeAt=0;
- if(!councilBuilding(u)){
-  const name=u.faction==="魔道"?"魔議殿":u.faction==="正道"?"議事堂":"議事廳";
-  u.buildings=u.buildings||[];
-  u.buildings.push({name,desc:"宗門議事之所，蓋到3級主政策位+1、5級再+1",
-   kind:"policySlots",value:1,cost:COUNCIL_COST,level:0,lastYieldAt:0,yieldAcc:{}});
- }
- return u;
-}
-function activeDecrees(sect,now){
- return (sect.decrees||[]).filter(d=>!d.expiresAt||d.expiresAt>now);
-}
-function scaleSelfDelta(delta,rate){ // 正收益打折、代價不打折
- const out={};
- for(const k of KEYS){const v=(delta&&delta[k])||0;out[k]=v>0?Math.round(v*rate):v;}
- return out;
-}
-function scaleTargetDelta(delta,rate){ // 對對方的影響整體依倍率（往零縮）
- const out={};
- for(const k of KEYS)out[k]=Math.round(((delta&&delta[k])||0)*rate);
- return out;
-}
-/*SLOT-END*/
-
-
-
-function pub(u:any){
- return {id:u.username,leader:u.leader,sect:u.sect,faction:u.faction,guest:!!u.guest,npc:!!u.npc,
-  lingshi:u.lingshi,disciples:u.disciples,power:u.power,fame:u.fame,
-  policies:u.policies,decrees:activeDecrees(u,Date.now()),policySlots:policySlots(u),
-  createdAt:u.createdAt,shield:!u.npc&&Date.now()-u.createdAt<SHIELD_MS,
-  title:sectLevel(u.fame).title,levelBonusPct:sectLevel(u.fame).bonusPct,
-  allies:u.allies||[],allyRequestsFrom:(u.allyRequests||[]).map((r:any)=>r.fromId)};
-}
-function pubMe(u:any){const now=Date.now();ensureGrind(u,now);ensureSlots(u);

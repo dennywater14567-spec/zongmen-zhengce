@@ -1,3 +1,40 @@
+  xuantie:3+2*level,lingmu:2+level,neidan:level>=3?level-2:0,xuanjing:level>=7?level-6:0};
+ return cost;
+}
+function talentFromDisciples(n){ // 既有弟子換算資質：凡品70% / 良才25% / 天才5%，總數不變
+ const tian=Math.round(n*0.05),liang=Math.round(n*0.25);
+ return {fan:Math.max(0,n-liang-tian),liang,tian};
+}
+function syncTalent(u){ // 弟子總數變動時同步資質分布（增減先動凡品，不讓弟子消失）
+ if(!u.talent)u.talent=talentFromDisciples(u.disciples||0);
+ const total=u.talent.fan+u.talent.liang+u.talent.tian,diff=(u.disciples||0)-total;
+ if(diff>0){const add=talentFromDisciples(diff);
+  u.talent.fan+=add.fan;u.talent.liang+=add.liang;u.talent.tian+=add.tian;}
+ else if(diff<0){let cut=-diff;
+  for(const k of ["fan","liang","tian"]){const c=Math.min(u.talent[k],cut);u.talent[k]-=c;cut-=c;if(!cut)break;}}
+ return u.talent;
+}
+function ensureGrind(u,now){ // 舊宗門補預設值（冪等，不動既有數值）
+ if(!u.stamina)u.stamina={v:STAMINA_MAX,at:now};
+ if(!u.materials)u.materials={xuantie:0,lingmu:0,neidan:0,xuanjing:0};
+ for(const k in MATERIALS)if(u.materials[k]==null)u.materials[k]=0;
+ if(!u.equip)u.equip={sword:0,armor:0,arm:0};
+ for(const k in EQUIP_ITEMS)if(u.equip[k]==null)u.equip[k]=0;
+ syncTalent(u);
+ if(u.battle===undefined)u.battle=null;
+ if(!u.quests||now-(u.quests.checkedAt||0)>=60000){ // 日期檢查每分鐘最多一次
+  const today=taipeiDateStr(now);
+  if(!u.quests||u.quests.date!==today) // 跨日換新委託，未領獎勵失效（畫面明說）
+   u.quests={date:today,progress:{},claimed:[],chestClaimed:false};
+  u.quests.checkedAt=now;
+ }
+ return u;
+}
+function staminaState(u,now){ // 依時間回復（離線也回），回傳目前體力與回復時間
+ ensureGrind(u,now);
+ const s=u.stamina;
+ if(s.v<STAMINA_MAX){
+  const gained=Math.floor((now-s.at)/STAMINA_REGEN_MS);
   if(gained>0){s.v=Math.min(STAMINA_MAX,s.v+gained);
    s.at=s.v>=STAMINA_MAX?now:s.at+gained*STAMINA_REGEN_MS;}
  }else s.at=now;
@@ -25,41 +62,3 @@ function waveLoot(wave,rng){
  const loot=emptyLoot();
  loot.lingshi=6+3*wave+Math.floor(rng()*4);
  loot.materials.xuantie=1+(rng()<0.4?1:0)+(wave>=6?1:0);
- loot.materials.lingmu=(rng()<0.7?1:0)+(wave>=4&&rng()<0.4?1:0);
- if(rng()<0.05+wave*0.04)loot.materials.neidan=1;
- if(wave>=7&&rng()<0.2)loot.materials.xuanjing=1;
- if(wave%3===0)loot.power=1;
- if(rng()<0.15)loot.disciples=1;
- return loot;
-}
-function mergeLoot(a,b){a.lingshi+=b.lingshi;a.disciples+=b.disciples;a.power+=b.power;
- for(const k in MATERIALS)a.materials[k]+=b.materials[k];return a;}
-function settleLoot(u,loot,mult){ // mult=1 撤退全額、0.5 戰敗減半；回傳實際入帳
- const got=emptyLoot();
- got.lingshi=Math.floor(loot.lingshi*mult);u.lingshi+=got.lingshi;
- got.disciples=Math.floor(loot.disciples*mult);u.disciples+=got.disciples;
- got.power=Math.floor(loot.power*mult);u.power+=got.power;
- for(const k in MATERIALS){got.materials[k]=Math.floor(loot.materials[k]*mult);
-  u.materials[k]+=got.materials[k];}
- syncTalent(u);return got;
-}
-function startHunt(u,now,rng){
- ensureGrind(u,now);
- if(u.battle)return {error:"已經在討伐中，先打完或撤退"};
- const st=staminaState(u,now);
- if(st.v<HUNT_COST)return {error:"體力不足：討伐需要 "+HUNT_COST+"，你只有 "+st.v+
-  "（每5分鐘回1點，約 "+Math.ceil(st.nextInSec/60)+" 分鐘後回下一點）"};
- u.stamina.v-=HUNT_COST;
- const stats=playerBattleStats(u);
- u.battle={wave:1,php:stats.maxHp,maxHp:stats.maxHp,atk:stats.atk,guard:false,
-  monster:monsterForWave(1,rng),loot:emptyLoot(),startedAt:now,log:[]};
- bumpQuest(u,"huntRun",now);
- return {battle:u.battle,stamina:u.stamina.v};
-}
-function huntMove(u,move,rng,now){
- ensureGrind(u,now);
- const b=u.battle;if(!b)return {error:"沒有進行中的討伐"};
- if(!["sword","puppet","armor"].includes(move))return {error:"出招不對"};
- const m=b.monster,log=[];
- let dmg=0,healed=0;
- if(move==="sword")dmg=Math.round(b.atk*(0.85+rng()*0.75));       // 高傷有波動

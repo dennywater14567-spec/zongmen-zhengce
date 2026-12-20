@@ -700,5 +700,42 @@ for (const s of ["主政策", "臨時詔令", "議事堂", "收益倍率依位�
   ok(html.includes(s), "前端有 " + s);
 ok(!html.includes("MAX_POLICIES") && !ts.includes("MAX_POLICIES"), "舊上限3常數已移除");
 
+console.log("== 測試宗門清理（2026-12-20）==");
+const cleanupSrc = ts.match(/\/\*CLEANUP-START\*\/([\s\S]*?)\/\*CLEANUP-END\*\//);
+ok(!!cleanupSrc, "後端有 CLEANUP 段");
+const cleanup = new Function(cleanupSrc[1] + "\nreturn {CLEANUP_SECTS,cleanupTestSects};")();
+eq(cleanup.CLEANUP_SECTS.length, 10, "清理清單恰好 10 家");
+ok(!cleanup.CLEANUP_SECTS.some(a => a[0] === "denny2048"), "清理清單不含 denny2048");
+const mkUser = (username, sect, leader, extra = {}) => ({ username, sect, leader, npc: false,
+  lingshi: 1000, disciples: 50, power: 100, fame: 0, policies: [], allies: [], allyRequests: [], ...extra });
+const cleanupDb = { users: {}, sessions: { sDenny: "denny2048", sTest: "jiahao_grind", sGuest: "guest_597b78bf" },
+  feed: [{ sect: "天工門", headline: "天工門招賢令" }, { sect: "嘉豪測試宗門", headline: "測試" },
+         { sect: "玄天宗", headline: "NPC 大事" }],
+  chat: [{ sect: "嘉豪肝度驗證", who: "嘉豪", text: "x" }, { sect: "天工門", who: "夜袍客", text: "y" }] };
+cleanupDb.users.denny2048 = mkUser("denny2048", "天工門", "夜袍客",
+  { lingshi: 418, disciples: 273, power: 491, fame: 359, allies: ["npc:仙丹宗", "jiahao_grind"],
+    allyRequests: [{ fromId: "guest_2d741cee" }, { fromId: "npc:玄天宗" }] });
+cleanupDb.users["npc:仙丹宗"] = mkUser("npc:仙丹宗", "仙丹宗", "NPC 掌門", { npc: true, allies: ["denny2048"] });
+for (const [id, sect, leader] of cleanup.CLEANUP_SECTS) cleanupDb.users[id] = mkUser(id, sect, leader);
+ok(cleanup.cleanupTestSects(cleanupDb) === true, "清理有執行刪除");
+eq(Object.keys(cleanupDb.users).sort(), ["denny2048", "npc:仙丹宗"], "只刪清單 10 家，保留 denny2048 與 NPC");
+eq([cleanupDb.users.denny2048.lingshi, cleanupDb.users.denny2048.disciples,
+    cleanupDb.users.denny2048.power, cleanupDb.users.denny2048.fame], [418, 273, 491, 359],
+   "denny2048 數字未被清理改動");
+eq(cleanupDb.users.denny2048.allies, ["npc:仙丹宗"], "盟友引用清理、仙丹宗保留");
+eq(cleanupDb.users.denny2048.allyRequests.map(r => r.fromId), ["npc:玄天宗"], "結盟申請引用清理");
+eq(cleanupDb.sessions, { sDenny: "denny2048" }, "被刪宗門 session 清除、真人 session 保留");
+eq(cleanupDb.feed.map(f => f.sect), ["天工門", "玄天宗"], "feed 清測試宗門、同名天工門紀錄保留");
+eq(cleanupDb.chat.map(c => c.sect), ["天工門"], "chat 清測試宗門、真人發言保留");
+ok(cleanup.cleanupTestSects(cleanupDb) === false, "清理重跑冪等（無可刪回 false）");
+eq(Object.keys(cleanupDb.users).length, 2, "重跑不再刪任何宗門");
+const reuseDb = { users: { guest_597b78bf: mkUser("guest_597b78bf", "新真人宗門", "別人"),
+    jiahao_grind: mkUser("jiahao_grind", "嘉豪肝度驗證二號", "冒充者") },
+  sessions: {}, feed: [], chat: [] };
+ok(cleanup.cleanupTestSects(reuseDb) === false && Object.keys(reuseDb.users).length === 2,
+   "id 重用但宗門名/掌門不符時不刪");
+ok(ts.includes("const cleaned=cleanupTestSects(db)"), "後端每次請求執行清理遷移");
+ok(!ts.includes("/api/cleanup") && !ts.includes("/api/delete"), "沒有公開刪除端點");
+
 console.log(`\n結果：${pass} 通過，${fail} 失敗`);
 process.exit(fail ? 1 : 0);

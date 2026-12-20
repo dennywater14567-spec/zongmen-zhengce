@@ -41,6 +41,38 @@ function seedNPCs(db:any){ // 冪等：已存在就保留現有數值，絕不�
  return changed;
 }
 /*NPC-SEED-END*/
+/*CLEANUP-START*/
+// 一次性清理（2026-12-20 杜曜安核准）：空殼天工門＋全部嘉豪測試/驗證宗門。
+// 只刪清單上 exact id 且宗門名/掌門同時符合者，避免 id 重用誤刪真人；
+// 不是公開刪除端點，隨每次請求冪等執行，清單 id 不存在就跳過。
+// 日後實測新增的測試宗門用完後，把 [id,宗門名,掌門] 加進此清單再部署即可清掉。
+const CLEANUP_SECTS=[
+ ["guest_597b78bf","天工門","夜袍客"],
+ ["jiahao_grind","嘉豪肝度驗證二號","嘉豪"],
+ ["guest_2d741cee","嘉豪測試宗門","嘉豪"],
+ ["guest_4efe79ce","嘉豪冷卻測試宗","嘉豪"],
+ ["guest_5ded37b4","嘉豪建設測試二號","嘉豪"],
+ ["guest_748e84a6","嘉豪肝度驗證","嘉豪"],
+ ["guest_8f26106a","嘉豪冷卻測試二號","嘉豪"],
+ ["guest_a414295f","嘉豪三功能驗證","嘉豪"],
+ ["jiahao_slot_test","嘉豪政策位驗證","嘉豪"],
+ ["jiahao_slot_test2","嘉豪政策位驗證二號","嘉豪"]];
+function cleanupTestSects(db){
+ const removed=new Set(),removedNames=new Set();
+ for(const a of CLEANUP_SECTS){const u=db.users[a[0]];
+  if(!u||u.npc||u.sect!==a[1]||u.leader!==a[2])continue;
+  delete db.users[a[0]];removed.add(a[0]);
+  if(a[1]!=="天工門")removedNames.add(a[1]);} // 天工門與真人同名，不用名字清 feed/chat 以免誤刪他的紀錄
+ if(!removed.size)return false;
+ for(const k in db.sessions)if(removed.has(db.sessions[k]))delete db.sessions[k];
+ for(const k in db.users){const u=db.users[k];
+  if(u.allies)u.allies=u.allies.filter(x=>!removed.has(x));
+  if(u.allyRequests)u.allyRequests=u.allyRequests.filter(r=>!removed.has(r.fromId));}
+ db.feed=(db.feed||[]).filter(f=>!removedNames.has(f.sect));
+ db.chat=(db.chat||[]).filter(c=>!removedNames.has(c.sect));
+ return true;
+}
+/*CLEANUP-END*/
 function clampDelta(d:any,kind:string){
  const out:any={};
  for(const k of KEYS){const v=Math.round(+(d&&d[k])||0);
@@ -592,7 +624,7 @@ function send(code:number,obj:any){return new Response(JSON.stringify(obj),{stat
 Deno.serve(async(req)=>{
  if(req.method==="OPTIONS")return new Response(null,{headers:CORS});
  const url=new URL(req.url);const path=url.pathname.replace(/^.*\/zongmen/,"")||"/api/state";
- const db=await loadDb();const seeded=seedNPCs(db);let body:any={};
+ const db=await loadDb();const seeded=seedNPCs(db);const cleaned=cleanupTestSects(db);let body:any={};
  if(req.method==="POST"){try{body=await req.json()}catch{}}
  const token=(req.headers.get("authorization")||"").replace("Bearer ","");
  const me=token?db.users[db.sessions[await sha256(token)]]:null;
@@ -626,7 +658,7 @@ Deno.serve(async(req)=>{
   if(path==="/api/state"){
    const gained=me&&!me.npc?applyIncome(me,Date.now()):0;
    if(me&&!me.npc){ensureGrind(me,Date.now());ensureSlots(me);}
-   if(seeded||(me&&!me.npc))await saveDb(db);
+   if(seeded||cleaned||(me&&!me.npc))await saveDb(db);
    const all=Object.values(db.users);
    return send(200,{me:me&&!me.npc?pubMe(me):null,
     sects:all.map((u:any)=>pub(u)),

@@ -1,0 +1,9 @@
+  if(path==="/api/recruit"){
+   const now=Date.now();applyIncome(me,now);
+   const r:any=recruitDisciples(me,Math.random,now);
+   if(r.error)return send(400,{error:r.error});
+   await saveDb(db);return send(200,{me:pubMe(me),result:r});
+  }
+  return send(404,{error:"unknown"});
+ }catch(e){return send(500,{error:"伺服器錯誤"})}
+});

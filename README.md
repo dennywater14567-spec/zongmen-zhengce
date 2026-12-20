@@ -62,6 +62,18 @@
   （地方名門 +10% … 仙朝 +40%），後端收益結算真的套用，總收益顯示含加成；
   宗門頁顯示稱號/加成/距下一級聲望，宗門榜每家掛稱號（NPC 照聲望算）。
 
+## 測試宗門清理（2026-12-20）
+
+杜曜安核准清掉榜上的空殼天工門與全部嘉豪測試/驗證宗門共 10 家。
+後端 `CLEANUP_SECTS` 清單以 exact id＋宗門名＋掌門三者同時符合才刪
+（id 被重用、名字不符就不刪），隨每次請求冪等執行，不是公開刪除端點；
+同時清掉被刪宗門的 session、盟友/結盟申請引用，以及 feed/chat 裡
+測試宗門名的紀錄（天工門與真人同名，不用名字清，以免誤刪真人紀錄）。
+日後正式站實測若新增測試宗門，用完把 `[id, 宗門名, 掌門]` 加進
+`CLEANUP_SECTS` 再部署即可清掉，不要留榜；能重用既有測試帳號就重用。
+`.test-account.json` 的帳號宗門已被清掉，該帳號目前無宗門，
+日後實測用它重新創宗、用完再加進清理清單。
+
 ## 上線步驟（照順序做）
 
 1. **建 GitHub repo**：名稱 `zongmen-zhengce`，把這個資料夾的檔案推上去。
@@ -69,7 +81,7 @@
    之後網址是 `https://<你的帳號>.github.io/zongmen-zhengce/`（這時還是試玩版）。
 3. **Supabase 建表**：到你的 Supabase 專案 → SQL Editor → 貼上 `supabase.sql` 全部內容 → Run。
 4. **建 Edge Function**：Supabase → Edge Functions → Create a new function，名稱填 `zongmen`。
-5. **貼後端程式**：把 `edge-parts/part1.txt` ~ `part13.txt` 依序貼進編輯器
+5. **貼後端程式**：把 `edge-parts/part1.txt` ~ `part16.txt` 依序貼進編輯器
    （整份一次貼會被截斷，所以分段；全部接起來就是完整的
    `supabase/functions/zongmen/index.ts`）→ Deploy。
 6. **關掉 JWT 驗證**：該 function 的設定裡把「Verify JWT」關閉（跟修仙推演一樣，
@@ -99,5 +111,5 @@ AI 端點是免費的 `auto/free`，模型會輪換，偶爾格式不對或夾�
 - `docs/config.js` — `API_BASE` 設定（空 = 試玩版）
 - `supabase.sql` — `zongmen_store` KV 表
 - `supabase/functions/zongmen/index.ts` — 後端 Edge Function
-- `edge-parts/part1.txt` ~ `part13.txt` — 後端分段貼上版（拼接 == index.ts）
+- `edge-parts/part1.txt` ~ `part16.txt` — 後端分段貼上版（拼接 == index.ts）
 - `test-harness.js` — `node test-harness.js` 跑全部測試（斷言數以執行輸出為準）

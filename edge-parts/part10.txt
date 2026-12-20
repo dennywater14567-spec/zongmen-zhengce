@@ -1,3 +1,44 @@
+ const buildingSlots=councilSlots(sect),cb=councilBuilding(sect);
+ return {levelSlots,buildingSlots,total:levelSlots+buildingSlots,decreeMax:MAX_DECREES,
+  councilLevel:cb?(cb.level||0):0,title:lv.title,nextTitle:lv.nextTitle,fameToNext:lv.fameToNext};
+}
+function ensureSlots(u){ // 舊宗門補詔令欄位與議事堂（冪等，不動既有建築與政策）
+ if(!Array.isArray(u.decrees))u.decrees=[];
+ if(u.lastDecreeAt==null)u.lastDecreeAt=0;
+ if(!councilBuilding(u)){
+  const name=u.faction==="魔道"?"魔議殿":u.faction==="正道"?"議事堂":"議事廳";
+  u.buildings=u.buildings||[];
+  u.buildings.push({name,desc:"宗門議事之所，蓋到3級主政策位+1、5級再+1",
+   kind:"policySlots",value:1,cost:COUNCIL_COST,level:0,lastYieldAt:0,yieldAcc:{}});
+ }
+ return u;
+}
+function activeDecrees(sect,now){
+ return (sect.decrees||[]).filter(d=>!d.expiresAt||d.expiresAt>now);
+}
+function scaleSelfDelta(delta,rate){ // 正收益打折、代價不打折
+ const out={};
+ for(const k of KEYS){const v=(delta&&delta[k])||0;out[k]=v>0?Math.round(v*rate):v;}
+ return out;
+}
+function scaleTargetDelta(delta,rate){ // 對對方的影響整體依倍率（往零縮）
+ const out={};
+ for(const k of KEYS)out[k]=Math.round(((delta&&delta[k])||0)*rate);
+ return out;
+}
+/*SLOT-END*/
+
+
+
+function pub(u:any){
+ return {id:u.username,leader:u.leader,sect:u.sect,faction:u.faction,guest:!!u.guest,npc:!!u.npc,
+  lingshi:u.lingshi,disciples:u.disciples,power:u.power,fame:u.fame,
+  policies:u.policies,decrees:activeDecrees(u,Date.now()),policySlots:policySlots(u),
+  createdAt:u.createdAt,shield:!u.npc&&Date.now()-u.createdAt<SHIELD_MS,
+  title:sectLevel(u.fame).title,levelBonusPct:sectLevel(u.fame).bonusPct,
+  allies:u.allies||[],allyRequestsFrom:(u.allyRequests||[]).map((r:any)=>r.fromId)};
+}
+function pubMe(u:any){const now=Date.now();ensureGrind(u,now);ensureSlots(u);
  return {...pub(u),pending:u.pending,lastPolicyAt:u.lastPolicyAt,buildings:u.buildings||[],lastExploreAt:u.lastExploreAt||0,
  level:sectLevel(u.fame),allyRequests:u.allyRequests||[],lastAttackAt:u.lastAttackAt||0,
  stamina:staminaState(u,now),staminaRaw:u.stamina,materials:u.materials,equip:u.equip,equipPowerBonus:equipPowerBonus(u),
@@ -7,7 +48,7 @@ function send(code:number,obj:any){return new Response(JSON.stringify(obj),{stat
 Deno.serve(async(req)=>{
  if(req.method==="OPTIONS")return new Response(null,{headers:CORS});
  const url=new URL(req.url);const path=url.pathname.replace(/^.*\/zongmen/,"")||"/api/state";
- const db=await loadDb();const seeded=seedNPCs(db);let body:any={};
+ const db=await loadDb();const seeded=seedNPCs(db);const cleaned=cleanupTestSects(db);let body:any={};
  if(req.method==="POST"){try{body=await req.json()}catch{}}
  const token=(req.headers.get("authorization")||"").replace("Bearer ","");
  const me=token?db.users[db.sessions[await sha256(token)]]:null;
@@ -21,45 +62,3 @@ Deno.serve(async(req)=>{
    createdAt:now,lastPolicyAt:0,lastIncomeAt:now,lastExploreAt:0};
   ensureGrind(u,now);ensureSlots(u);
   db.users[username]=u;
-  db.feed.unshift({headline:`🌟 ${u.sect} 創立，掌門 ${u.leader}（${u.faction}）踏入修仙界！`,
-   sect:u.sect,policy:"創立宗門",at:now});
-  db.feed=db.feed.slice(0,100);
-  return u;
- }
- function checkSectName(){
-  if(isNPCSectName(body.sect))return "「"+String(body.sect).trim()+"」是 NPC 宗門的名字，不能冒充，請換一個宗門名";
-  return null;
- }
- function checkAccount(){
-  const un=String(body.username||"").toLowerCase();
-  if(!/^[a-z0-9_]{3,20}$/.test(un))return {error:"帳號要 3–20 個英文小寫/數字/底線"};
-  if(String(body.password||"").length<6)return {error:"密碼至少 6 碼"};
-  if(db.users[un])return {error:"帳號已被使用"};
-  return {un};
- }
- try{
-  if(path==="/api/state"){
-   const gained=me&&!me.npc?applyIncome(me,Date.now()):0;
-   if(me&&!me.npc){ensureGrind(me,Date.now());ensureSlots(me);}
-   if(seeded||(me&&!me.npc))await saveDb(db);
-   const all=Object.values(db.users);
-   return send(200,{me:me&&!me.npc?pubMe(me):null,
-    sects:all.map((u:any)=>pub(u)),
-    realPlayers:all.filter((u:any)=>!u.npc).length,
-    npcSects:all.filter((u:any)=>u.npc).length,
-    feed:db.feed.slice(0,50),chat:db.chat.slice(-60),event:dailyEvent(Date.now())});
-  }
-  if(path==="/api/guest"){
-   if(!body.leader||!body.sect)return send(400,{error:"先填掌門名和宗門名"});
-   const nameErr=checkSectName();if(nameErr)return send(400,{error:nameErr});
-   const u=makeUser("guest_"+rand(4),body.leader,body.sect,body.faction,true);
-   const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
-  }
-  if(path==="/api/register"){
-   if(!body.leader||!body.sect)return send(400,{error:"先填掌門名和宗門名"});
-   const nameErr=checkSectName();if(nameErr)return send(400,{error:nameErr});
-   const c:any=checkAccount();if(c.error)return send(400,{error:c.error});
-   const u=makeUser(c.un,body.leader,body.sect,body.faction,false);
-   u.salt=rand(8);u.pass=await sha256(u.salt+body.password);
-   const t=await newSession(u);await saveDb(db);return send(200,{token:t,me:pubMe(u)});
-  }
